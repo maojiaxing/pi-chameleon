@@ -13,7 +13,19 @@ export interface ChameleonExtensionDependencies {
 	repository?: SnapshotRepository;
 	directory?: string;
 }
-const families: readonly RelayFamily[] = ["claude", "codex"];
+const families: readonly RelayFamily[] = ["claude", "codex", "gemini"];
+const familyLabels: Record<RelayFamily, string> = {
+	claude: "Chameleon Claude",
+	codex: "Chameleon Codex",
+	gemini: "Chameleon Gemini",
+};
+function providerLabel(provider: DiscoveryState["provider"]): string {
+	return provider === "chameleon-claude"
+		? familyLabels.claude
+		: provider === "chameleon-codex"
+			? familyLabels.codex
+			: familyLabels.gemini;
+}
 const messages: Record<DiscoveryState["status"], string> = {
 	unconfigured: "未确认地址或鉴权；仅保留显式模型。请检查 Pi 原生供应商配置。",
 	loading: "正在后台加载候选目录；候选不代表聊天协议已验证。",
@@ -31,7 +43,7 @@ export function createChameleonExtension(deps: ChameleonExtensionDependencies = 
 	return (pi: ExtensionAPI) => {
 		const diagnostics = new ClaudeDiagnostics();
 		pi.registerCommand("chameleon-diagnostics", {
-			description: "Session-only safe Claude diagnostics: on|off|status",
+			description: "Session-only safe Claude/Gemini diagnostics: on|off|status",
 			async handler(args, context) { diagnostics.command(args, (message) => context.ui.notify(message, "info")); },
 		});
 		const repository = deps.repository ?? createSnapshotRepository({ directory: deps.directory ?? join(getAgentDir(), "chameleon-model-catalogs") });
@@ -85,18 +97,21 @@ export function createChameleonExtension(deps: ChameleonExtensionDependencies = 
 				if (ctx && epoch === expected) void bridge().catch(() => {});
 			});
 		}
-		function notify(state: DiscoveryState) {
+		function notify(state: DiscoveryState, explicit = false) {
 			states.set(state.provider, state);
 			if (!ctx) return;
 			if (state.status !== "loading") scheduleBridge();
+			if (state.status === "unconfigured" && !explicit) return;
 			const checked = state.checkedAt && Number.isFinite(state.checkedAt)
 				? ` 最近成功时间：${new Date(state.checkedAt).toISOString()}。` : "";
-			try { ctx.ui.notify(`${state.provider === "chameleon-claude" ? "Chameleon Claude" : "Chameleon Codex"}：${messages[state.status]}${checked}`,
+			try { ctx.ui.notify(`${providerLabel(state.provider)}：${messages[state.status]}${checked}`,
 				["failed", "unsaved", "suspended", "suspension-unsaved", "unconfigured"].includes(state.status) ? "warning" : "info"); } catch { /* A retired Pi context must never escape into an asynchronous callback. */ }
 		}
 		function makeProviders() {
 			return families.map((family) => createDiscoveryProvider(family, {
-				...deps, repository, onChange: notify, claudeStreams: diagnostics,
+				...deps, repository, onChange: notify,
+				claudeStreams: diagnostics,
+				geminiStreams: { stream: diagnostics.geminiStream, streamSimple: diagnostics.geminiStreamSimple },
 				async resolveAccess() {
 					const bound = ctx;
 					const expected = epoch;
@@ -121,11 +136,11 @@ export function createChameleonExtension(deps: ChameleonExtensionDependencies = 
 			}
 		}
 		pi.registerCommand("chameleon-models-refresh", {
-			description: "刷新 Chameleon 候选模型目录，可指定 claude 或 codex",
+			description: "刷新 Chameleon 候选模型目录，可指定 claude、codex 或 gemini",
 			async handler(args, context) {
 				const selected = args.trim();
-				if (selected && selected !== "claude" && selected !== "codex") {
-					context.ui.notify("用法：/chameleon-models-refresh [claude|codex]", "warning");
+				if (selected && !families.includes(selected as RelayFamily)) {
+					context.ui.notify("用法：/chameleon-models-refresh [claude|codex|gemini]", "warning");
 					return;
 				}
 				const bound = ctx;
@@ -136,10 +151,10 @@ export function createChameleonExtension(deps: ChameleonExtensionDependencies = 
 					try {
 						const auth = await bound.modelRegistry.getProviderAuth(id);
 						if (ctx !== bound || epoch !== expected) return;
-						if (!auth) { notify({ provider: id, status: "unconfigured" }); return; }
+						if (!auth) { notify({ provider: id, status: "unconfigured" }, Boolean(selected)); return; }
 						await bound.modelRegistry.refresh({ providers: [id], allowNetwork: process.env.PI_OFFLINE === undefined, force: true, signal: lifetime.signal });
 						if (ctx === bound && epoch === expected) {
-							if (process.env.PI_OFFLINE !== undefined) bound.ui.notify(`Chameleon ${family === "claude" ? "Claude" : "Codex"}：离线模式仅恢复缓存，未发起网络请求。`, "info");
+							if (process.env.PI_OFFLINE !== undefined) bound.ui.notify(`${familyLabels[family]}：离线模式仅恢复缓存，未发起网络请求。`, "info");
 							else notify(states.get(id) ?? { provider: id, status: "failed" });
 						}
 					} catch { if (ctx === bound && epoch === expected) notify({ provider: id, status: "failed" }); }

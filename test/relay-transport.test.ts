@@ -4,11 +4,13 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { prepareRelayRequest, type RelayProfile } from "../src/relay-transport.ts";
 import { CLAUDE_PROFILE } from "../src/claude/identity.ts";
 import { CODEX_PROFILE } from "../src/codex/identity.ts";
-import { API_KEY, SESSION_ID, BASE_URL, claudeModel, codexModel } from "./fixtures.ts";
+import { GEMINI_PROFILE } from "../src/gemini/identity.ts";
+import { API_KEY, SESSION_ID, BASE_URL, claudeModel, codexModel, geminiModel } from "./fixtures.ts";
 
 const adapters: { profile: RelayProfile<Api>; model: Model<Api>; path: string }[] = [
 	{ profile: CLAUDE_PROFILE, model: claudeModel(), path: "/v1/messages" },
 	{ profile: CODEX_PROFILE, model: codexModel(), path: "/v1/responses" },
+	{ profile: GEMINI_PROFILE, model: geminiModel(), path: "/v1beta/models/gemini-2.5-pro:streamGenerateContent" },
 ];
 
 for (const { profile, model, path } of adapters) {
@@ -51,6 +53,7 @@ for (const { profile, model, path } of adapters) {
 			assert.equal(request.headers.get("x-extra"), "caller");
 			assert.equal(request.headers.get("authorization"), profile.auth === "bearer" ? `Bearer ${API_KEY}` : null);
 			assert.equal(request.headers.get("x-api-key"), profile.auth === "x-api-key" ? API_KEY : null);
+			assert.equal(request.headers.get("x-goog-api-key"), profile.auth === "x-goog-api-key" ? API_KEY : null);
 			assert.notEqual(request.headers.get("user-agent"), "unwanted");
 			for (const name of ["api-key", "proxy-authorization", "cookie", "chatgpt-account-id", "x-openai-actor-authorization", "cf-aig-authorization"]) {
 				assert.equal(request.headers.get(name), null, name);
@@ -97,7 +100,7 @@ for (const { profile, model, path } of adapters) {
 		assert.equal(b.options.maxRetries, 2);
 		const init = { method: "POST", body: "{}" };
 		await Promise.all([a.options.fetch!(`${BASE_URL}${path}`, init), b.options.fetch!(`${BASE_URL}${path}`, init)]);
-		const header = profile.auth === "bearer" ? "authorization" : "x-api-key";
+		const header = profile.auth === "bearer" ? "authorization" : profile.auth;
 		assert.deepEqual(captured.map((headers) => headers.get(header)), profile.auth === "bearer" ? ["Bearer key-a", "Bearer key-b"] : ["key-a", "key-b"]);
 		for (const key of [undefined, "", "   "]) assert.throws(() => prepareRelayRequest(profile, model, { apiKey: key }), /No API key/);
 		assert.throws(() => prepareRelayRequest(profile, { ...model, api: "unsupported" }, { apiKey: API_KEY }), /requires/);
@@ -114,6 +117,54 @@ test("Codex omits foreign fingerprints after SDK and caller merging", async () =
 	await request.options.fetch!(`${BASE_URL}/v1/responses`, { headers: foreign });
 	assert.ok(captured);
 	for (const name of Object.keys(foreign)) assert.equal(captured.get(name), null, name);
+});
+
+test("Gemini enforces Google GenAI Go SDK headers, omits legacy/foreign fingerprints, strips URL ?key=/?beta=, and supports Bearer authHeader", async () => {
+	const expectedAgent = "google-genai-sdk/1.82.0 gl-go/go1.28-20261207-RC00 cl/1038649476 +747bcf6f41 X:boringcrypto,nogolistexportnewformat,noruntimecgopurego";
+	const captured: Request[] = [];
+	const foreign = {
+		"x-stainless-os": "unwanted", "anthropic-beta": "unwanted", "OpenAI-Beta": "unwanted",
+		"originator": "codex_cli_rs", "x-claude-code-session-id": "unwanted", "x-app": "cli",
+		"session-id": "unwanted", "x-api-key": "unwanted",
+		"x-client-name": "antigravity", "x-client-version": "4.3.0", "x-vscode-sessionid": "unwanted",
+	};
+	const callerOverrides = {
+		...foreign,
+		"accept": "application/json",
+		"accept-encoding": "gzip",
+		"content-type": "text/plain",
+		"user-agent": "unwanted-agent",
+		"x-goog-api-client": "google-genai-sdk/2.21.0 gl-node/26.0.0",
+		"x-trace-id": "unwanted-trace-id",
+	};
+	const request = prepareRelayRequest(GEMINI_PROFILE, geminiModel(), {
+		apiKey: API_KEY, sessionId: SESSION_ID, headers: callerOverrides,
+		fetch: async (input, init) => { captured.push(new Request(input, init)); return new Response("{}"); },
+	});
+	await request.options.fetch!(`${BASE_URL}/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse&key=leaked&KEY=leaked2&beta=true&route=keep`, {
+		method: "POST", body: "{}", headers: callerOverrides,
+	});
+	assert.equal(captured.length, 1);
+	assert.equal(captured[0].url, `${BASE_URL}/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse&route=keep`);
+	assert.equal(captured[0].headers.get("accept"), "text/event-stream");
+	assert.equal(captured[0].headers.get("accept-encoding"), "identity");
+	assert.equal(captured[0].headers.get("content-type"), "application/json");
+	assert.equal(captured[0].headers.get("x-goog-api-key"), API_KEY);
+	assert.equal(captured[0].headers.get("authorization"), null);
+	assert.equal(captured[0].headers.get("user-agent"), expectedAgent);
+	assert.equal(captured[0].headers.get("x-goog-api-client"), expectedAgent);
+	const traceId = captured[0].headers.get("x-trace-id");
+	assert.match(traceId ?? "", /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+	assert.notEqual(traceId, "unwanted-trace-id");
+	for (const name of Object.keys(foreign)) assert.equal(captured[0].headers.get(name), null, name);
+
+	const bearerReq = prepareRelayRequest(GEMINI_PROFILE, geminiModel(), {
+		apiKey: API_KEY, headers: { Authorization: `Bearer ${API_KEY}` },
+		fetch: async (input, init) => { captured.push(new Request(input, init)); return new Response("{}"); },
+	});
+	await bearerReq.options.fetch!(`${BASE_URL}/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse`, { method: "POST", body: "{}" });
+	assert.equal(captured[1].headers.get("authorization"), `Bearer ${API_KEY}`);
+	assert.equal(captured[1].headers.get("x-goog-api-key"), null);
 });
 
 test("shared safety checks also run after an adapter rewrites a URL", async () => {

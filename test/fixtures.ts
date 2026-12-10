@@ -54,12 +54,33 @@ export const CODEX_FIXTURE_MODELS: Omit<Model<"openai-responses">, "api" | "prov
 	},
 ];
 
+export const GEMINI_FIXTURE_MODELS: Omit<Model<"google-generative-ai">, "api" | "provider" | "baseUrl">[] = [
+	{
+		type: "chat", id: "gemini-2.5-pro", name: "Gemini 2.5 Pro (chameleon)", reasoning: true, input: ["text", "image"],
+		cost: { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0,
+			tiers: [{ inputTokensAbove: 200_000, input: 2.5, output: 15, cacheRead: 0.25, cacheWrite: 0 }] },
+		contextWindow: 1_048_576, maxTokens: 65_536,
+	},
+	{
+		type: "chat", id: "gemini-3-flash-preview", name: "Gemini 3 Flash Preview (chameleon)", reasoning: true, input: ["text", "image"],
+		cost: { input: 0.5, output: 3, cacheRead: 0.05, cacheWrite: 0 },
+		contextWindow: 1_048_576, maxTokens: 65_536,
+		thinkingLevelMap: { off: null, minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: null, max: null },
+	},
+	{
+		type: "chat", id: "gemini-2.5-flash", name: "Gemini 2.5 Flash (chameleon)", reasoning: true, input: ["text", "image"],
+		cost: { input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0 },
+		contextWindow: 1_048_576, maxTokens: 65_536,
+	},
+];
+
 export const API_KEY = "offline-test-key";
 export const SESSION_ID = "11111111-2222-4333-8444-555555555555";
 export const BASE_URL = "https://relay.example.com";
 // Expected wire facts are deliberately independent from production constants.
 export const CLAUDE_IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude.";
 export const CODEX_IDENTITY = "You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI.";
+export const ANTIGRAVITY_IDENTITY = "You are Antigravity, a powerful agentic AI coding assistant designed by the Google Deepmind team working on Advanced Agentic Coding.";
 
 export function object(value: unknown): Record<string, unknown> {
 	assert.ok(typeof value === "object" && value !== null && !Array.isArray(value));
@@ -79,6 +100,11 @@ export function codexModel(id = "gpt-5.3-codex"): Model<"openai-responses"> {
 	const configured = CODEX_FIXTURE_MODELS.find((entry) => entry.id === id);
 	assert.ok(configured);
 	return { ...configured, api: "openai-responses", provider: "chameleon-codex", baseUrl: `${BASE_URL}/v1` };
+}
+export function geminiModel(id = "gemini-2.5-pro"): Model<"google-generative-ai"> {
+	const configured = GEMINI_FIXTURE_MODELS.find((entry) => entry.id === id);
+	assert.ok(configured);
+	return { ...configured, api: "google-generative-ai", provider: "chameleon-gemini", baseUrl: `${BASE_URL}/v1beta` };
 }
 export function context(): TranscriptContext {
 	return normalizeContext({
@@ -126,6 +152,21 @@ export function codexTextResponse(): Response {
 			id: "resp_fixture", status: "completed", output: [],
 			usage: { input_tokens: 12, output_tokens: 2, total_tokens: 14, input_tokens_details: { cached_tokens: 4 }, output_tokens_details: { reasoning_tokens: 1 } },
 		} },
+	]);
+}
+
+export function geminiSse(chunks: Record<string, unknown>[]): Response {
+	return new Response(chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join(""), {
+		status: 200, headers: { "content-type": "text/event-stream", "x-test-response": "present" },
+	});
+}
+export function geminiTextResponse(): Response {
+	return geminiSse([
+		{
+			responseId: "resp_gemini_fixture",
+			candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+			usageMetadata: { promptTokenCount: 12, cachedContentTokenCount: 4, candidatesTokenCount: 2, thoughtsTokenCount: 0, totalTokenCount: 14 },
+		},
 	]);
 }
 

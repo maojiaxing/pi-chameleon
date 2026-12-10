@@ -1,8 +1,8 @@
 import type { Api, Model, ProviderHeaders, ThinkingLevelMap } from "@earendil-works/pi-ai";
 
 /** Discovery owns catalog membership; Pi owns user configuration and request credentials. */
-export type RelayFamily = "claude" | "codex";
-export type ChameleonProviderId = "chameleon-claude" | "chameleon-codex";
+export type RelayFamily = "claude" | "codex" | "gemini";
+export type ChameleonProviderId = "chameleon-claude" | "chameleon-codex" | "chameleon-gemini";
 
 export interface DiscoveryAccess {
 	baseUrl: string;

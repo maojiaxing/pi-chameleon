@@ -7,14 +7,17 @@ import { InMemoryCredentialStore, InMemoryModelsStore, type Provider } from "@ea
 import { createAgentSession, DefaultResourceLoader, ModelRegistry, ModelRuntime, SessionManager, SettingsManager, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { createChameleonExtension } from "../src/index.ts";
 import { createSnapshotRepository } from "../src/discovery/snapshot.ts";
-import { capture, claudeTextResponse, codexTextResponse, context, object, CLAUDE_FIXTURE_MODELS, CODEX_FIXTURE_MODELS, codexModel } from "./fixtures.ts";
+import { capture, claudeTextResponse, codexTextResponse, geminiTextResponse, context, object, CLAUDE_FIXTURE_MODELS, CODEX_FIXTURE_MODELS, GEMINI_FIXTURE_MODELS, codexModel, geminiModel } from "./fixtures.ts";
 
 // Chat regressions use explicit test-only definitions, never a production member catalog.
 function syntheticConfig(config: unknown) {
 	const result = structuredClone(config) as { providers?: Record<string, Record<string, unknown>> };
 	for (const [id, provider] of Object.entries(result.providers ?? {})) {
-		const fixtures = id === "chameleon-claude" ? CLAUDE_FIXTURE_MODELS : id === "chameleon-codex" ? CODEX_FIXTURE_MODELS : [];
-		const api = id === "chameleon-claude" ? "anthropic-messages" : "openai-responses";
+		const fixtures = id === "chameleon-claude" ? CLAUDE_FIXTURE_MODELS
+			: id === "chameleon-codex" ? CODEX_FIXTURE_MODELS
+				: id === "chameleon-gemini" ? GEMINI_FIXTURE_MODELS : [];
+		const api = id === "chameleon-claude" ? "anthropic-messages"
+			: id === "chameleon-codex" ? "openai-responses" : "google-generative-ai";
 		const definitions = new Map<string, Record<string, unknown>>(fixtures.map((fixture) => [fixture.id, { ...fixture, api }]));
 		const declared = provider.models ?? [];
 		assert.ok(Array.isArray(declared));
@@ -56,8 +59,13 @@ async function withRuntime(
 			noContextFiles: true, noPromptTemplates: true,
 			extensionFactories: [createChameleonExtension({
 				repository: createSnapshotRepository({ directory: join(dir, "catalogs") }),
-				fetch: async () => {
+				fetch: async (input) => {
 					if (++requests === expectedRequests) resolveReady();
+					const url = String(input);
+					if (url.includes("/v1beta/models")) {
+						const ids = options.discoveredModels ?? GEMINI_FIXTURE_MODELS.map(({ id }) => id);
+						return Response.json({ models: ids.map((id) => ({ name: `models/${id}`, supportedGenerationMethods: ["generateContent"] })) });
+					}
 					const ids = options.discoveredModels ?? [...CLAUDE_FIXTURE_MODELS, ...CODEX_FIXTURE_MODELS].map(({ id }) => id);
 					return Response.json({ data: ids.map((id) => ({ id })), has_more: false });
 				},
@@ -70,12 +78,12 @@ async function withRuntime(
 			sessionManager: SessionManager.inMemory(dir), model: codexModel(), noTools: "all",
 		}));
 		await new Promise<void>((resolve) => setImmediate(resolve));
-		await runtime.refresh({ providers: ["chameleon-codex", "chameleon-claude"], allowNetwork: false });
+		await runtime.refresh({ providers: ["chameleon-codex", "chameleon-claude", "chameleon-gemini"], allowNetwork: false });
 		await session.bindExtensions({ mode: "print" });
 		await ready;
 		// Join already-armed startup GETs instead of racing its background force with another force.
-		await registry.refresh({ providers: ["chameleon-codex", "chameleon-claude"], allowNetwork: true });
-		const providers = ["chameleon-claude", "chameleon-codex"].map((id) => runtime.getRegisteredNativeProvider(id)!);
+		await registry.refresh({ providers: ["chameleon-codex", "chameleon-claude", "chameleon-gemini"], allowNetwork: true });
+		const providers = ["chameleon-claude", "chameleon-codex", "chameleon-gemini"].map((id) => runtime.getRegisteredNativeProvider(id)!);
 		await run(runtime, path, credentials, providers);
 	} finally {
 		if (session) { await session.abort(); await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); session.dispose(); }
@@ -87,12 +95,13 @@ const shared = {
 	providers: {
 		"chameleon-claude": { baseUrl: "https://relay.example.com", apiKey: "fixture-shared-key" },
 		"chameleon-codex": { baseUrl: "https://relay.example.com/v1", apiKey: "fixture-shared-key" },
+		"chameleon-gemini": { baseUrl: "https://relay.example.com/v1beta", apiKey: "fixture-shared-key" },
 	},
 };
 
 test("native registration has no environment gate, credentials or guessed upstream", async () => {
 	await withRuntime({}, async (runtime, _path, _credentials, providers) => {
-		assert.deepEqual(providers.map((p) => p.id), ["chameleon-claude", "chameleon-codex"]);
+		assert.deepEqual(providers.map((p) => p.id), ["chameleon-claude", "chameleon-codex", "chameleon-gemini"]);
 		for (const provider of providers) {
 			assert.equal(provider.auth.oauth, undefined);
 			assert.deepEqual(provider.getModels(), []);
@@ -101,17 +110,20 @@ test("native registration has no environment gate, credentials or guessed upstre
 		}
 		assert.equal(runtime.getModels("chameleon-claude").length, 0);
 		assert.equal(runtime.getModels("chameleon-codex").length, 0);
+		assert.equal(runtime.getModels("chameleon-gemini").length, 0);
 		assert.equal((await runtime.getAvailable("chameleon-claude")).length, 0);
 		assert.equal((await runtime.getAvailable("chameleon-codex")).length, 0);
+		assert.equal((await runtime.getAvailable("chameleon-gemini")).length, 0);
 	});
 });
 
-test("Pi models.json alone configures both CLI adapters with the same relay key", { timeout: 20_000 }, async () => {
+test("Pi models.json alone configures all CLI adapters with the same relay key", { timeout: 20_000 }, async () => {
 	await withRuntime(shared, async (runtime) => {
 		assert.equal(runtime.getError(), undefined);
 		for (const [id, modelId, response, endpoint, authHeader] of [
 			["chameleon-claude", "claude-opus-4-6", claudeTextResponse, "https://relay.example.com/v1/messages?beta=true", "x-api-key"],
 			["chameleon-codex", "gpt-5.3-codex", codexTextResponse, "https://relay.example.com/v1/responses", "authorization"],
+			["chameleon-gemini", "gemini-2.5-pro", geminiTextResponse, "https://relay.example.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", "x-goog-api-key"],
 		] as const) {
 			assert.equal((await runtime.getAvailable(id)).length, 3);
 			const model = runtime.getModel(id, modelId);
@@ -179,6 +191,7 @@ test("native Claude provider and model compat overrides keep an explicit adaptiv
 test("native authHeader:true lets both protocols use Bearer without an extension field", { timeout: 20_000 }, async () => {
 	const config = structuredClone(shared);
 	Object.assign(config.providers["chameleon-claude"], { authHeader: true, headers: { "X-Relay-Tag": "from-models-json" } });
+	Object.assign(config.providers["chameleon-gemini"], { authHeader: true, headers: { "X-Relay-Tag": "from-gemini-models-json" } });
 	await withRuntime(config, async (runtime) => {
 		const model = runtime.getModel("chameleon-claude", "claude-opus-4-6")!;
 		const mock = capture(claudeTextResponse);
@@ -188,6 +201,14 @@ test("native authHeader:true lets both protocols use Bearer without an extension
 		assert.equal(headers.get("authorization"), "Bearer fixture-shared-key");
 		assert.equal(headers.get("x-api-key"), null);
 		assert.equal(headers.get("x-relay-tag"), "from-models-json");
+
+		const gemini = runtime.getModel("chameleon-gemini", "gemini-2.5-pro")!;
+		const gMock = capture(geminiTextResponse);
+		const gResult = await runtime.completeSimple(gemini, context(), { fetch: gMock.fetch });
+		assert.equal(gResult.stopReason, "stop", gResult.errorMessage);
+		assert.equal(gMock.requests[0].headers.get("authorization"), "Bearer fixture-shared-key");
+		assert.equal(gMock.requests[0].headers.get("x-goog-api-key"), null);
+		assert.equal(gMock.requests[0].headers.get("x-relay-tag"), "from-gemini-models-json");
 	});
 });
 
@@ -249,6 +270,12 @@ test("native raw stream retains provider-specific reasoning options and disguise
 		const message = await runtime.stream(claude, context(), { fetch: anthropic.fetch, thinkingEnabled: true, effort: "high" }).result();
 		assert.equal(message.stopReason, "stop", message.errorMessage);
 		assert.equal(object(anthropic.requests[0].body.output_config).effort, "high");
+		const gemini = runtime.getModel("chameleon-gemini", "gemini-2.5-pro")!;
+		const gMock = capture(geminiTextResponse);
+		const gMessage = await runtime.stream(gemini, context(), { fetch: gMock.fetch, thinking: { enabled: true, budgetTokens: 4096 }, maxTokens: 512 }).result();
+		assert.equal(gMessage.stopReason, "stop", gMessage.errorMessage);
+		assert.deepEqual(object(gMock.requests[0].body.generationConfig).thinkingConfig, { includeThoughts: true, thinkingBudget: 4096 });
+		assert.equal(object(gMock.requests[0].body.generationConfig).maxOutputTokens, 512);
 	});
 });
 
@@ -258,6 +285,7 @@ test("apiKey without baseUrl fails closed rather than guessing an upstream", { t
 		const mock = capture(codexTextResponse);
 		// A missing base URL is not a valid models.json definition. Exercise the native public stream with a synthetic model.
 		assert.throws(() => providers[1].streamSimple(model, context(), { fetch: mock.fetch, apiKey: "fixture-key" }), /baseUrl.*models.json/);
+		assert.throws(() => providers[2].streamSimple({ ...geminiModel(), baseUrl: "" }, context(), { fetch: mock.fetch, apiKey: "fixture-key" }), /baseUrl.*models.json/);
 		assert.equal(mock.requests.length, 0);
 	});
 });
@@ -297,6 +325,7 @@ test("example models.json files are consumed by the real Pi runtime", { timeout:
 			assert.equal(runtime.getError(), undefined);
 			assert.equal((await runtime.getAvailable("chameleon-claude")).length, 3);
 			assert.equal((await runtime.getAvailable("chameleon-codex")).length, 3);
+			assert.equal((await runtime.getAvailable("chameleon-gemini")).length, 3);
 		});
 	}
 });

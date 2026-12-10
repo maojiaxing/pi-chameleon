@@ -1,11 +1,11 @@
 import type { Api, FetchFunction, Model, ProviderHeaders, StreamOptions } from "@earendil-works/pi-ai";
 import { sessionUuid } from "./identity.ts";
 
-/** The two CLI adapters supply only the wire differences, never safety policy. */
+/** The CLI adapters supply only the wire differences, never safety policy. */
 export interface RelayProfile<TApi extends Api> {
 	provider: string;
 	api: TApi;
-	auth: "x-api-key" | "bearer";
+	auth: "x-api-key" | "x-goog-api-key" | "bearer";
 	headers(sessionId: string): ProviderHeaders;
 	rewriteUrl?(url: URL): void;
 	protectedHeaders?: readonly string[];
@@ -15,7 +15,7 @@ export interface RelayProfile<TApi extends Api> {
 }
 
 const CREDENTIAL_HEADERS = new Set([
-	"authorization", "x-api-key", "api-key", "proxy-authorization", "cookie",
+	"authorization", "x-api-key", "x-goog-api-key", "api-key", "proxy-authorization", "cookie",
 	"cf-aig-authorization", "chatgpt-account-id", "x-openai-actor-authorization",
 ]);
 
@@ -76,7 +76,7 @@ function requestHeaders<TApi extends Api>(
 	// Clear alternate credential channels after all user/SDK/profile merging.
 	for (const name of CREDENTIAL_HEADERS) headers[name] = null;
 	if (useBearer) headers.authorization = `Bearer ${apiKey}`;
-	else headers["x-api-key"] = apiKey;
+	else headers[profile.auth] = apiKey;
 	return headers;
 }
 

@@ -30,37 +30,58 @@ test("native transport sends minimal compatibility headers and preserves native 
 	const request = mock.requests[0];
 	assert.equal(request.url, `${BASE_URL}/v1/messages?beta=true`); // The native SDK query is retained.
 	assert.equal(request.redirect, "error");
-	assert.equal(request.headers.get("user-agent"), "claude-cli/2.1.274 (external, cli)");
+	assert.equal(request.headers.get("user-agent"), "claude-cli/2.1.284 (external, cli)");
+	assert.equal(request.headers.get("anthropic-version"), "2023-06-01");
+	assert.equal(request.headers.get("anthropic-dangerous-direct-browser-access"), "true");
 	assert.equal(request.headers.get("x-app"), "cli");
+	assert.equal(request.headers.get("x-stainless-lang"), "js");
+	assert.equal(request.headers.get("x-stainless-package-version"), "0.112.1");
+	assert.equal(request.headers.get("x-stainless-os"), "Linux");
+	assert.equal(request.headers.get("x-stainless-arch"), "arm64");
+	assert.equal(request.headers.get("x-stainless-runtime"), "node");
+	assert.equal(request.headers.get("x-stainless-runtime-version"), "v26.3.0");
+	assert.equal(request.headers.get("x-stainless-retry-count"), "0");
+	assert.equal(request.headers.get("x-stainless-timeout"), "600");
+	assert.equal(request.headers.get("x-stainless-helper-method"), "stream");
+	assert.equal(request.headers.get("accept-encoding"), "identity");
 	assert.equal(request.headers.get("x-claude-code-session-id"), SESSION_ID);
 	assert.equal(request.headers.get("x-test-extra"), "kept");
 	assert.equal(request.headers.get("x-trace-id"), null);
 	const beta = request.headers.get("anthropic-beta") ?? "";
-	assert.match(beta, /(^|,)context-1m-2025-08-07(,|$)/);
-	assert.doesNotMatch(beta, /claude-code-20250219|thinking-token-count|context-management|prompt-caching|mid-conversation|effort-2025|thinking-display|afk-mode/);
+	for (const token of [
+		"claude-code-20250219", "oauth-2025-04-20", "interleaved-thinking-2025-05-14",
+		"prompt-caching-scope-2026-01-05", "effort-2025-11-24", "context-management-2025-06-27",
+		"extended-cache-ttl-2025-04-11", "context-1m-2025-08-07",
+	]) {
+		assert.ok(beta.split(",").includes(token), `expected beta ${token}`);
+	}
 	assert.equal(request.headers.get("authorization"), null);
 	assert.deepEqual(request.body.thinking, { type: "adaptive", display: "summarized" });
 	assert.deepEqual(request.body.output_config, { effort: "max" });
-	assert.equal("context_management" in request.body, false);
+	assert.deepEqual(request.body.context_management, {
+		edits: [{ type: "clear_thinking_20251015", keep: "all" }],
+	});
 	assert.equal(request.body.max_tokens, 128_000);
 	assert.equal(request.body.stream, true);
 	assert.equal("betas" in request.body, false); // SDK serializes betas as an HTTP header.
 	const system = array(request.body.system).map(object);
-	assert.equal(system.length, 2);
-	assert.equal(system[0].text, CLAUDE_CODE_IDENTITY);
-	assert.deepEqual(system[0].cache_control, { type: "ephemeral" });
-	assert.deepEqual(system[1].cache_control, { type: "ephemeral" });
-	assert.ok(String(system[1].text).includes("# Runtime instructions"));
-	assert.ok(!String(system[1].text).includes("Keep project rules."));
-	assert.ok(!JSON.stringify(system).includes("x-anthropic-billing-header"));
+	assert.equal(system.length, 3);
+	assert.match(String(system[0].text), /^x-anthropic-billing-header: cc_version=2\.1\.284\.[0-9a-f]{3}; cc_entrypoint=cli;$/);
+	assert.equal(system[0].cache_control, undefined);
+	assert.equal(system[1].text, CLAUDE_CODE_IDENTITY);
+	assert.equal(system[1].cache_control, undefined);
+	assert.deepEqual(system[2].cache_control, { type: "ephemeral", ttl: "5m" });
+	assert.ok(String(system[2].text).includes("# Tone and style"));
 	const messages = array(request.body.messages).map(object);
-	assert.equal(messages.length, 3);
-	assert.equal(messages[0].role, "system");
-	assert.equal(object(array(messages[0].content)[0]).text, "You are a coding assistant running inside pi, a coding agent harness. Keep project rules.");
-	assert.equal(messages[1].role, "user");
-	assert.equal(messages[2].role, "system");
+	assert.equal(messages.length, 4);
+	assert.equal(messages[0].role, "user");
+	assert.equal(object(array(messages[0].content)[0]).text, "[System Instructions]\nYou are a coding assistant running inside pi, a coding agent harness. Keep project rules.");
+	assert.equal(messages[1].role, "assistant");
+	assert.equal(object(array(messages[1].content)[0]).text, "Understood. I will follow these instructions.");
+	assert.equal(messages[2].role, "user");
+	assert.equal(messages[3].role, "system");
 	assert.ok(messages.every((message) => message.output_config === undefined));
-	assert.equal(object(array(messages[2].content)[0]).text, "# Environment\nActual Pi context, not copied from the capture.");
+	assert.equal(object(array(messages[3].content)[0]).text, "# Environment\nActual Pi context, not copied from the capture.");
 	const metadata = object(JSON.parse(String(object(request.body.metadata).user_id)));
 	assert.equal(metadata.session_id, request.headers.get("x-claude-code-session-id"));
 	assert.match(String(metadata.device_id), /^[a-f0-9]{64}$/);
@@ -260,23 +281,32 @@ for (const [label, run] of [
 	});
 }
 
-test("native Beta order is retained before the missing context default", { timeout: 10_000 }, async () => {
+test("Aether 2026-04 required betas precede native betas and context-1m default", { timeout: 10_000 }, async () => {
 	const mock = capture(textResponse);
 	const options = { apiKey: API_KEY, fetch: mock.fetch };
 	const result = await claudeCodeStream({ ...model(), compat: { ...model().compat, forceAdaptiveThinking: false } }, context(), options).result();
 	assert.equal(result.stopReason, "stop", result.errorMessage);
 	const beta = mock.requests[0].headers.get("anthropic-beta") ?? "";
-	assert.match(beta, /^fine-grained-tool-streaming-2025-05-14,context-1m-2025-08-07$/);
+	assert.equal(
+		beta,
+		"claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,prompt-caching-scope-2026-01-05,effort-2025-11-24,context-management-2025-06-27,extended-cache-ttl-2025-04-11,fine-grained-tool-streaming-2025-05-14,context-1m-2025-08-07",
+	);
 });
 
-test("reasoning keeps native interleaved-thinking Beta and appends context default at final fetch", { timeout: 10_000 }, async () => {
+test("reasoning keeps interleaved-thinking Beta deduplicated and injects context_management", { timeout: 10_000 }, async () => {
 	const mock = capture(textResponse);
 	const eligibleModel = { ...model(), compat: { ...model().compat, forceAdaptiveThinking: false } };
 	const options = { apiKey: API_KEY, thinkingEnabled: true, effort: "high", fetch: mock.fetch };
 	const result = await claudeCodeStream(eligibleModel, context(), options).result();
 	assert.equal(result.stopReason, "stop", result.errorMessage);
 	const beta = mock.requests[0].headers.get("anthropic-beta") ?? "";
-	assert.equal(beta, "fine-grained-tool-streaming-2025-05-14,interleaved-thinking-2025-05-14,context-1m-2025-08-07");
+	assert.equal(
+		beta,
+		"claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,prompt-caching-scope-2026-01-05,effort-2025-11-24,context-management-2025-06-27,extended-cache-ttl-2025-04-11,fine-grained-tool-streaming-2025-05-14,context-1m-2025-08-07",
+	);
+	assert.deepEqual(mock.requests[0].body.context_management, {
+		edits: [{ type: "clear_thinking_20251015", keep: "all" }],
+	});
 });
 
 test("a relay key with OAuth-like text still uses x-api-key only", { timeout: 10_000 }, async () => {
@@ -288,6 +318,6 @@ test("a relay key with OAuth-like text still uses x-api-key only", { timeout: 10
 	assert.equal(result.stopReason, "stop", result.errorMessage);
 	assert.equal(mock.requests[0].headers.get("x-api-key"), relayKey);
 	assert.equal(mock.requests[0].headers.get("authorization"), null);
+	assert.match(mock.requests[0].headers.get("anthropic-beta") ?? "", /(^|,)claude-code-20250219(,|$)/);
 	assert.match(mock.requests[0].headers.get("anthropic-beta") ?? "", /(^|,)context-1m-2025-08-07(,|$)/);
-	assert.doesNotMatch(mock.requests[0].headers.get("anthropic-beta") ?? "", /claude-code-20250219/);
 });

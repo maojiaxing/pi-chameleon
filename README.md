@@ -1,15 +1,16 @@
 # pi-chameleon
 
-Pi 扩展：使用你自己的中转 API key，将 Pi 的真实对话适配为 **Claude Code** 或 **Codex CLI** 请求格式。
+Pi 扩展：使用你自己的中转 API key，将 Pi 的真实对话适配为 **Claude Code**、**Codex CLI** 或 **Antigravity（Gemini）** 请求格式。
 
 **配置完全使用 Pi 原生的 `settings.json`、`models.json` 和凭据机制**
 
 | Provider | 线格式 | 默认认证 | 已适配 CLI |
 |---|---|---|---|
-| `chameleon-claude` | Anthropic Messages | `x-api-key` | Claude Code UA `2.1.274`（组合兼容策略） |
+| `chameleon-claude` | Anthropic Messages | `x-api-key` | Claude Code `2.1.284`（Aether 2026-04 方案） |
 | `chameleon-codex` | OpenAI Responses | `Authorization: Bearer` | Codex CLI `0.166.0` |
+| `chameleon-gemini` | Google Generative AI | `x-goog-api-key` | Google GenAI Go SDK `1.82.0`（真实请求头 + Schema 降级 + 多段 systemInstruction） |
 
-中转站要求两者都使用 Bearer 时，可以使用 Pi 原生的 `authHeader: true`，见下方示例。
+中转站要求全部使用 Bearer 时，可以使用 Pi 原生的 `authHeader: true`，见下方示例。
 
 ## 快速开始
 
@@ -52,7 +53,7 @@ Windows 路径在 JSON 中可直接使用 `/`；macOS/Linux 改为自己的绝�
 
 如果使用 Pi 原生的 `PI_CODING_AGENT_DIR`，这些文件位于该目录下，而不是本项目目录。`examples/` 中的文件只是模板，插件不会自动加载它们。
 
-**同一中转站支持 Claude 和 Codex、共用同一个 key：**
+**同一中转站支持 Claude、Codex 和 Gemini、共用同一个 key：**
 
 ```json
 {
@@ -64,14 +65,18 @@ Windows 路径在 JSON 中可直接使用 `/`；macOS/Linux 改为自己的绝�
     "chameleon-codex": {
       "baseUrl": "https://relay.example.com/v1",
       "apiKey": "replace-with-your-relay-api-key"
+    },
+    "chameleon-gemini": {
+      "baseUrl": "https://relay.example.com/v1beta",
+      "apiKey": "replace-with-your-relay-api-key"
     }
   }
 }
 ```
 
-将两处 `apiKey` 替换为同一个真实 key，将域名换成你的中转站。完整示例：[examples/models.json](examples/models.json)。
+将三处 `apiKey` 替换为同一个真实 key，将域名换成你的中转站。完整示例：[examples/models.json](examples/models.json)。
 
-两个 provider 独立配置，这是 Pi 原生语义；**没有**额外的共享 key、继承或自动回退字段。不预设模型成员，自动成员仅来自完整发现结果或经身份核验的成功快照。最小配置仍无需重复填写 `api` 或 `models`；显式添加模型的退路见下方示例。
+各 provider 独立配置，这是 Pi 原生语义；**没有**额外的共享 key、继承或自动回退字段。不预设模型成员，自动成员仅来自完整发现结果或经身份核验的成功快照。最小配置仍无需重复填写 `api` 或 `models`；显式添加模型的退路见下方示例。
 
 ### 3. 选择模型
 
@@ -82,6 +87,7 @@ Windows 路径在 JSON 中可直接使用 `/`；macOS/Linux 改为自己的绝�
 ```text
 /model chameleon-claude/claude-opus-4-6
 /model chameleon-codex/gpt-5.3-codex
+/model chameleon-gemini/gemini-2.5-pro
 ```
 
 也可以从项目目录查看当前候选目录（命令输出不承诺等待后台发现完成）：
@@ -94,9 +100,9 @@ pi -e . --list-models chameleon
 
 ## 配置示例
 
-### A. 两种协议都使用 Bearer 认证
+### A. 全部协议都使用 Bearer 认证
 
-如果中转站要求 Claude 和 Codex 都发送 `Authorization: Bearer <key>`，为两个 provider 设置 Pi 原有的 `authHeader: true`：
+如果中转站要求 Claude、Codex 和 Gemini 都发送 `Authorization: Bearer <key>`，为各 provider 设置 Pi 原有的 `authHeader: true`：
 
 ```json
 {
@@ -110,18 +116,23 @@ pi -e . --list-models chameleon
       "baseUrl": "https://relay.example.com/v1",
       "apiKey": "replace-with-your-relay-api-key",
       "authHeader": true
+    },
+    "chameleon-gemini": {
+      "baseUrl": "https://relay.example.com/v1beta",
+      "apiKey": "replace-with-your-relay-api-key",
+      "authHeader": true
     }
   }
 }
 ```
 
-完整示例：[examples/models-bearer.json](examples/models-bearer.json)。扩展保留 Pi 根据当前 key 生成的 Bearer 认证，Claude 不会再同时发送 `x-api-key`。
+完整示例：[examples/models-bearer.json](examples/models-bearer.json)。扩展保留 Pi 根据当前 key 生成的 Bearer 认证，Claude 不会再同时发送 `x-api-key`，Gemini 不会再同时发送 `x-goog-api-key`。
 
 `apiKey` 表示凭据，`authHeader` 控制 Pi 是否显式生成 Bearer 头；不要填写自定义的 `authKey` 字段。Codex 自身默认就使用 Bearer，不设置 `authHeader` 也不会变成 `x-api-key` 认证。
 
-### B. Claude 和 Codex 使用不同中转站或 key
+### B. Claude、Codex 和 Gemini 使用不同中转站或 key
 
-两个条目的 `baseUrl`、`apiKey` 分别填写即可，不影响彼此。示例同时展示模型输出上限覆盖：
+各条目的 `baseUrl`、`apiKey` 分别填写即可，不影响彼此。示例同时展示模型输出上限覆盖：
 
 ```json
 {
@@ -141,6 +152,13 @@ pi -e . --list-models chameleon
           "maxTokens": 8192,
           "samplingParams": { "max_output_tokens": 8192 }
         }
+      }
+    },
+    "chameleon-gemini": {
+      "baseUrl": "https://gemini-relay.example.com/v1beta",
+      "apiKey": "replace-with-your-gemini-api-key",
+      "modelOverrides": {
+        "gemini-2.5-pro": { "maxTokens": 8192 }
       }
     }
   }
@@ -185,19 +203,21 @@ pi -e . --list-models chameleon
 }
 ```
 
-同名 `models` 条目按 Pi 原生语义替换模型；只调整已有模型的字段，优先使用 `modelOverrides`。Claude 模型使用 `anthropic-messages`，Codex 模型使用 `openai-responses`；改成其他协议不属于本扩展的伪装范围。不新增共享凭据或发现专属认证配置；原生显式模型不会因列表获取失败而被删除。
+同名 `models` 条目按 Pi 原生语义替换模型；只调整已有模型的字段，优先使用 `modelOverrides`。Claude 模型使用 `anthropic-messages`，Codex 模型使用 `openai-responses`，Gemini 模型使用 `google-generative-ai`；改成其他协议不属于本扩展的伪装范围。不新增共享凭据或发现专属认证配置；原生显式模型不会因列表获取失败而被删除。
 
 ### baseUrl 如何填写
 
-扩展不再补 `/v1`，不猜测中转站地址；路径拼接遵循对应 Pi 原生协议：
+扩展不再补 `/v1` 或 `/v1beta`，不猜测中转站地址；路径拼接遵循对应 Pi 原生协议：
 
 | Provider | `baseUrl` 示例 | 最终请求 |
 |---|---|---|
 | Claude | `https://relay.example.com` | `/v1/messages`（query 由原生 SDK / 配置决定） |
 | Codex | `https://relay.example.com/v1` | `/v1/responses` |
 | Codex，自定义网关前缀 | `https://relay.example.com/gateway/openai` | `/gateway/openai/responses` |
+| Gemini | `https://relay.example.com/v1beta` | `/v1beta/models/{model}:streamGenerateContent?alt=sse` |
+| Gemini，自定义网关前缀 | `https://relay.example.com/gateway/gemini/v1beta` | `/gateway/gemini/v1beta/models/{model}:streamGenerateContent?alt=sse` |
 
-不要将完整的 `/v1/messages` 或 `/v1/responses` 请求地址当成 `baseUrl`。例如 Codex 配置根地址时会请求 `/responses`，**不会自动改成 `/v1/responses`**。
+不要将完整的 `/v1/messages`、`/v1/responses` 或 `:streamGenerateContent` 请求地址当成 `baseUrl`。例如 Codex 配置根地址时会请求 `/responses`，Gemini 配置根地址时会请求 `/models/{model}:streamGenerateContent?alt=sse`，**不会自动补 `/v1` 或 `/v1beta`**。
 
 ### 凭据与覆盖顺序
 
@@ -216,10 +236,12 @@ pi -e . --list-models chameleon
 | `chameleon-claude` | `baseUrl` + `/v1/models` | `https://relay.example.com/gateway/v1/models`（base 为 `/gateway`） |
 | `chameleon-codex` | `baseUrl` + `/models` | `https://relay.example.com/v1/models`（base 为 `/v1`） |
 | `chameleon-codex`，网关前缀 | `baseUrl` + `/models` | `https://relay.example.com/gateway/openai/models` |
+| `chameleon-gemini` | `baseUrl` + `/models` | `https://relay.example.com/v1beta/models`（base 为 `/v1beta`） |
+| `chameleon-gemini`，网关前缀 | `baseUrl` + `/models` | `https://relay.example.com/gateway/gemini/v1beta/models` |
 
-保留配置中的路径前缀；不自动探测备用端点、不猜版本、不回退官方上游。聊天地址仍按上方“baseUrl 如何填写”的规则拼接。列表必须符合标准 `data` 数组；Claude 完成全部游标分页后才发布，Codex 不套用未声明的分页规则。结构错误、分页异常或冲突 ID 都使整次获取失败，不发布部分目录。
+保留配置中的路径前缀；不自动探测备用端点、不猜版本、不回退官方上游。聊天地址仍按上方“baseUrl 如何填写”的规则拼接。Claude 与 Codex 列表必须符合标准 `data` 数组，Gemini 列表必须符合 Google 原生 `models` 数组（剥离 `models/` 前缀作为原始 ID）；Claude 完成全部游标分页、Gemini 完成全部 `nextPageToken` 分页后才发布，Codex 不套用未声明的分页规则。结构错误、分页异常或冲突 ID 都使整次获取失败，不发布部分目录。
 
-家族前缀只是候选筛选的**启发式**，不是协议兼容或真实聊天验证：Claude 回退范围为 `claude-*`；Codex 为 `gpt-*`、`chatgpt-*`、`codex-*` 和 `o<数字>` 系列。分类可忽略大小写，但保留原始 ID 的拼写、大小写、别名和命名空间，不改成推测的官方名称。排除明确的图像生成、音频、实时、嵌入等非聊天用途，不排除支持图像输入的聊天模型。第一版没有已适配的私有协议扩展，不猜 `api`、`type` 等字段的含义；未知家族、私有别名或未适配命名空间请用原生 `models` 显式添加。
+家族前缀只是候选筛选的**启发式**，不是协议兼容或真实聊天验证：Claude 回退范围为 `claude-*`；Codex 为 `gpt-*`、`chatgpt-*`、`codex-*` 和 `o<数字>` 系列；Gemini 为支持 `generateContent` 的 `gemini-*` 系列。分类可忽略大小写，但保留原始 ID 的拼写、大小写、别名和命名空间，不改成推测的官方名称。排除明确的图像生成、音频、实时、嵌入等非聊天用途，不排除支持图像输入的聊天模型。第一版没有已适配的私有协议扩展，不猜 `api`、`type` 等字段的含义；未知家族、私有别名或未适配命名空间请用原生 `models` 显式添加。
 
 ## 目录刷新与缓存
 
@@ -229,10 +251,11 @@ pi -e . --list-models chameleon
 /chameleon-models-refresh
 /chameleon-models-refresh claude
 /chameleon-models-refresh codex
+/chameleon-models-refresh gemini
 ```
 
 - 启动和 `/reload` 后台更新；打开 `/model` 时，距上次成功更新**超过一小时**才进行新鲜度获取。一小时是刷新门槛，不是缓存有效期；不在每次聊天前获取目录，失败后不循环自动重试。
-- 手动使用 `/chameleon-models-refresh [claude|codex]`：不带参数刷新两个已配置供应商；`claude` 或 `codex` 只刷新对应一种。跳过一小时门槛，分别报告结果，不自动切模型。
+- 手动使用 `/chameleon-models-refresh [claude|codex|gemini]`：不带参数刷新全部已配置供应商；`claude`、`codex` 或 `gemini` 只刷新对应一种。跳过一小时门槛，分别报告结果，不自动切模型。
 - 每个供应商一次完整获取只有 **15 秒总网络预算**，覆盖所有分页，不为每页重置；两个供应商独立。同供应商普通并发刷新合并，强制刷新或配置变化取消旧任务，迟到结果不得覆盖新状态。预算不承诺强杀 Pi 凭据解析命令或已开始的 OAuth 保存。
 - 每个供应商仅保留**单份最近完整成功快照**，不累积历史名单。完整成功整体替换，合法空目录或筛选后无候选也替换并提示“未发现候选模型”；获取失败保留成功快照。同身份且未停用的快照**不设年龄硬过期**，临时网络错误、超时、429 或服务端错误可使用它并显示成功时间；没有退路时只保留用户显式模型，不造默认名单。
 - 地址、有效凭据或影响访问权限的供应商级认证配置变化后不复用旧目录；身份未确认或不匹配时不恢复旧自动候选，两个供应商独立隔离。列表 **401/403** 暂停旧自动候选及缓存退路，停用状态**跨重启**，直到成功刷新才解除；可以保留最近成功快照，但不能靠重启重新公开它。
@@ -251,7 +274,7 @@ pi -e . --list-models chameleon
 - 用户或已适配服务的有效价格按字段优先级生效。本地官方价格仅作**参考费用**，不是中转站实际账单；完全未知费率用 **0 占位**满足 Pi 数值字段，标注“费用未知”，与有效零价格区分。
 - 第一版不修改 Pi 原生费用栏；原生统计可能显示零估算，**不代表免费**。请依据中转站实际账单判断支出，而不是候选目录、参考估算或未知占位。
 
-## Claude 兼容诊断
+## Claude 与 Gemini 兼容诊断
 
 ```text
 /chameleon-diagnostics on
@@ -259,7 +282,7 @@ pi -e . --list-models chameleon
 /chameleon-diagnostics off
 ```
 
-- 默认关闭，显式开启只在当前会话/运行实例生效；关闭、切换会话或 `/reload` 会清空进行中与最近完成摘要，晚到结果不会恢复旧记录。
+- 默认关闭，显式开启只在当前会话/运行实例生效，覆盖 `chameleon-claude` 与 `chameleon-gemini`；关闭、切换会话或 `/reload` 会清空进行中与最近完成摘要，晚到结果不会恢复旧记录。
 - 最多保留 8 个进行中摘要和最近 1 个完成摘要。并发请求独立编号；容量不足或归属不明确时显示 `incomplete`，不混合数据。
 - 摘要只含固定规则/版本、阶段、工具与块数量、缓存状态、身份一致性、HTTP 状态及安全结果类别；不保存提示、参数/结果、schema、任意 headers、URL、凭据、自定义模型名或线上身份。诊断编号独立生成，不是 session/device 的哈希。
 - `adapted` 仅表示 hook 入口已看到适配；`final-observed` 是安全规范化后的出站边界。只有收到响应才确认 `dispatched` / `http`；HTTP 200 不等于流成功，错误码不自动归因于 UA/Beta 或触发降级重试。
@@ -267,17 +290,14 @@ pi -e . --list-models chameleon
 
 ## Claude 伪装
 
-- 仅强制 `claude-cli/2.1.274 (external, cli)`、`x-app: cli` 和动态 session header。不硬编码 Windows/Node/Stainless/SDK 版本、不额外生成 trace ID，也不额外添加 `beta=true`。原生 SDK 的协议字段仍正常保留。
-- Beta 由 Pi 按有效模型能力与请求选项生成，保持原生顺序，最后只补缺 `context-1m-2025-08-07`；不再固定 11 项，也不把 Beta 当作能力或中转可用性证明。原始 header、大小写/null 变体及 payload hook 不能覆盖这套生成规则。
-- `metadata.user_id.session_id` 与 `x-claude-code-session-id` 在 hook 后及最终出站保持一致；device 是运行实例内稳定的随机 64 位 hex，account_uuid 保持空字符串。其他合法 metadata 保留，无法安全处理的结构在发送前失败。
-- 显式 UUID 原样保留，其他显式 session 输入按既有确定性规则转成 UUID。没有 session 的独立 Claude 请求各用一个临时 UUID；需要多轮连续性时由调用方提供稳定 session。不会读取机器名/用户名或保存身份文件，也不承诺标识匿名化。
-- 顶层 system 保留两块身份/core 封装，完整 Pi 初始指令仍放在第一条 system 消息；后续更新保持角色、文本、空白、顺序和时机。不添加 billing、合成 assistant 确认或虚构 token 余额，仅精确迁移已知 SDK/项目包装。
-- 工具采用当前真实集合，出站映射、回程还原，不添加诱饵或执行替代。不同真实名称映射到相同大小写无关 wire 名时发送前报错；schema、参数和嵌套结果保持普通数据。保留非 strict/eager/deferred 序列化边界；要求 strict 的工具明确报不支持，不降低约束。
-- 缓存开关与时长遵循 Pi 原生 `cacheRetention` 及环境/能力协商：`none` 无协议标记；默认/short 使用 ephemeral；long 在能力允许时保留 `ttl: "1h"`，显式不支持 long 时沿用原生短缓存结果。工具缓存能力禁用时不标记工具。
-- 启用缓存后，在最终布局选择两块顶层 system、最后真实工具、最后 user 的末个合法块，最多四处，不补虚构内容。hook 前后使用同一有效设置，执行一次；不能以缓存修复为由改变指令/历史/工具权限，危险替换发送前失败，schema/参数/嵌套结果中的同名键不递归改写。
-- 模型 ID 保留原始后缀、大小写和别名；显示名称不改变 ID，不剥离 `[1m]` / `[1M]`，错误不触发换 ID、UA、Beta 或预算重试。
-- Thinking、effort、预算、display、block_binding、context_management 和历史转换交给当前 Pi 原生 raw/simple 入口。取消请求入口的精确 ID adaptive 补缺，已有目录/模型/显式能力声明不丢失；缺少 adaptive 资料的显式模型按原生 budget 分支处理。使用原生 `models` / `modelOverrides` 声明中转别名的实际能力。
-- 不伪造签名、历史、记忆、环境、技能清单或 Claude 专属工具；正常 SSE、usage、取消和错误语义保持，包装层异常会终止 result 而非悬挂。
+- 对齐 Aether `claude_code`（`2026-04` profile）：固定发送 `User-Agent: claude-cli/2.1.284 (external, cli)`、`anthropic-version: 2023-06-01`、`anthropic-dangerous-direct-browser-access: true`、`x-app: cli`、`x-claude-code-session-id`、配套 Stainless SDK 头（`0.112.1` / `Linux` / `arm64` / `node` / `v26.3.0` / `stream`）与流式 `accept-encoding: identity`。
+- `anthropic-beta` 按 Aether `2026-04` 固定必选集合（`claude-code-20250219`、`oauth-2025-04-20`、`interleaved-thinking-2025-05-14`、`prompt-caching-scope-2026-01-05`、`effort-2025-11-24`、`context-management-2025-06-27`、`extended-cache-ttl-2025-04-11`）合并保留原生 Beta 并补齐 `context-1m-2025-08-07`；大小写变体与 payload hook 不能覆盖该策略。
+- `metadata.user_id` 按 CLI 键顺序（`device_id`、`account_uuid`、`session_id`）序列化，并与 `x-claude-code-session-id` 在 hook 前后及最终出站保持一致；显式 UUID 保留、非 UUID 确定性派生、匿名请求每次独立 UUID。
+- 顶层 `system` 对齐 Aether mimicry 布局：`system[0]` 为由首条用户消息派生的 3 位指纹 billing header（`x-anthropic-billing-header: cc_version=2.1.284.<fp>; cc_entrypoint=cli;`），`system[1]` 为 Claude Code 身份句，`system[2]` 为无工具依赖的通用扩展段（`fable` 模型仅保留前两段）；非空且非 Claude Code 前缀的原始 Pi 指令迁移至首组 `[System Instructions]` / `Understood.` 预置轮次，重放幂等并同步更新 `cc_version`。
+- 启用 thinking（`enabled` / `adaptive`）时自动按 beta 能力门控注入 `context_management`（`clear_thinking_20251015`）并清理无效/无签名/占位签名（`skip_thought_signature_validator`）的历史 thinking 块；缺失时按模型规则补齐固定字段（`tools`、`temperature`、`max_tokens`，非 5.5 模型空工具时移除 `tool_choice`）。
+- 工具采用当前真实集合，出站映射、回程还原，不添加诱饵或执行替代。不同真实名称映射到相同大小写无关 wire 名时发送前报错；schema、参数和嵌套结果保持普通数据。
+- 缓存开关与时长遵循 Pi 原生 `cacheRetention` 及能力协商：`none` 无协议标记；启用时 `system[0..1]` 不标记，`system[2]`、迁移指令、最后工具与最后 user 末个合法块按 Aether 优先级（`tools` 倒序 → `messages` 正序 → `system` 倒序）封顶最多 4 处。
+- 模型 ID 保留原始后缀、大小写和别名；Thinking、effort、预算与历史转换交给 Pi 原生入口，hook 前后冻结受保护协议字段与历史前缀。
 
 这是经批准的组合策略：保留原 System/真实工具布局，采用参考最小 headers、native + 1M Beta 与原生 thinking 委托。**不宣称完整复刻任一 Claude Code 版本或已经认证所有中转。**
 
@@ -302,6 +322,14 @@ pi -e . --list-models chameleon
 - 移除不属于固定 CLI 请求格式的 `temperature` 和 prompt-cache 扩展字段；显式输出上限保留，SDK 推导的默认上限不发送。
 - 工具名不改写，历史 tool call ID、reasoning 签名、SSE、usage 和取消由 Pi 原生 `openai-responses` 处理；不走 ChatGPT OAuth backend。
 
+## Gemini 伪装（Antigravity）
+
+- 底层使用 Google Generative AI 原生 REST 协议（`/v1beta/models/{model}:streamGenerateContent?alt=sse`），默认 `x-goog-api-key` 认证，支持 Pi 原生 `authHeader: true` 切换为 `Authorization: Bearer`，互斥清理其他凭据头并剥离 URL `?key=` 与 `?beta=` 查询参数。
+- 发送 Google GenAI Go SDK `1.82.0` 真实请求头：`accept: text/event-stream`、`accept-encoding: identity`、`content-type: application/json`、`user-agent` 与 `x-goog-api-client`（`google-genai-sdk/1.82.0 gl-go/go1.28-20261207-RC00 cl/1038649476 +747bcf6f41 X:boringcrypto,nogolistexportnewformat,noruntimecgopurego`）、以及每次请求独立生成的 UUID v4 `x-trace-id`；移除旧版 `x-client-name` / `x-client-version` / `x-vscode-sessionid` 及 Claude/Codex/OpenAI/Stainless 痕迹头，不向 JSON body 注入非 Gemini 字段并剥离 `model` / `safetySettings`。
+- 顶层 `systemInstruction.parts` 采用多段封装：第 1 段为 Antigravity 身份声明，第 2 段为精简通用核心模板与 `# Runtime instructions` 引导，第 3 段原样保留完整 Pi 运行指令；重放幂等，不生成合成对话 ACK，也不向 `contents` 注入非法 `system` 角色。
+- 工具采用当前真实集合并保持原始工具名透传，不添加诱饵工具；参考 Aether Antigravity 将 `parametersJsonSchema` 转为 `parameters` 并降级为兼容的 JSON Schema 子集（折叠 `google_search` 为 `googleSearch`）；Thinking（`thinkingConfig`）、`thoughtSignature`、历史转换与模型 ID 保留原始拼写并委托 Pi 原生 `google-generative-ai` 参数序列化，不修补全局 `fetch`。
+- 参考 Claude 启用 `onPayload` hook 前后保护：冻结 `systemInstruction`、`tools`、`toolConfig`、`generationConfig`、`cachedContent`、`serviceTier` 及已有 `contents` 前缀，仅允许安全追加普通 user 内容，危险替换在发送前失败。
+
 ## 常见问题
 
 | 现象 | 检查项 |
@@ -316,13 +344,14 @@ pi -e . --list-models chameleon
 
 ## 实现分工
 
-保留四个原有 stream 导出及 raw/simple 的原生委托；模块分工如下：
+保留原有 stream 导出及 raw/simple 的原生委托，并新增 Gemini（Antigravity）适配；模块分工如下：
 
 | 模块 | 职责 |
 | --- | --- |
 | `src/request-lifecycle.ts` | 唯一执行用户 `onPayload`，成对调用 adapter 的 `prepare` / `finish`，并按需还原响应流。 |
-| `src/claude/stream.ts`、`src/claude/payload.ts` | 请求内 adapter、缓存/身份/Beta 处理及工具名称还原。 |
+| `src/claude/stream.ts`、`src/claude/payload.ts` | Claude 请求内 adapter、缓存/身份/Beta 处理及工具名称还原。 |
 | `src/codex/stream.ts`、`src/codex/payload.ts` | Responses 适配和原生流委托，不承接 Claude 规则。 |
+| `src/gemini/stream.ts`、`src/gemini/payload.ts`、`src/gemini/prompts.ts`、`src/gemini/identity.ts`、`src/gemini/schema.ts` | Antigravity（Gemini REST）适配、Aether 头与 Schema 降级、多段 `systemInstruction` 封装、hook 保护与受控 fetch 流解析。 |
 | `src/relay-transport.ts` | 受控 fetch、凭据/headers/origin/重定向和最终 profile 校准，独立于 hook 编排。 |
 | `src/discovery/provider.ts`、`src/discovery/lifecycle.ts` | provider 负责每供应商身份恢复、任务准入/接管、成功发布/保存及失败收尾，原生 Provider 接口不变；lifecycle 负责会话 epoch、命令/通知和空闲模型重绑。 |
 | `src/discovery/snapshot.ts`、`src/discovery/storage-security.ts`、`src/discovery/windows-acl.ts`、`src/discovery/catalog.ts` | 前三者保留磁盘 token、权限及跨进程安全职责；catalog 保留分页预算。 |

@@ -39,7 +39,7 @@ function canonical(value: unknown): string {
 }
 
 const CREDENTIAL_HEADERS = new Set([
-	"authorization", "x-api-key", "api-key", "proxy-authorization", "cookie", "cookie2",
+	"authorization", "x-api-key", "x-goog-api-key", "api-key", "proxy-authorization", "cookie", "cookie2",
 	"cf-aig-authorization", "chatgpt-account-id", "x-openai-actor-authorization",
 ]);
 
@@ -64,9 +64,11 @@ function discoveryHeaders(family: RelayFamily, access: DiscoveryAccess): Headers
 	const bearer = family === "codex" || headers.get("authorization") === `Bearer ${access.apiKey}`;
 	for (const name of [...headers.keys()]) {
 		if (CREDENTIAL_HEADERS.has(name) || /^(?:user-agent|originator|session[_-]id|anthropic-beta)$/.test(name)
-			|| /^x-(?:stainless|claude|codex|session|client)/.test(name)) headers.delete(name);
+			|| /^x-(?:stainless|claude|codex|session|client|goog-api-client)/.test(name)) headers.delete(name);
 	}
-	headers.set(bearer ? "authorization" : "x-api-key", bearer ? `Bearer ${access.apiKey}` : access.apiKey!);
+	if (bearer) headers.set("authorization", `Bearer ${access.apiKey}`);
+	else if (family === "gemini") headers.set("x-goog-api-key", access.apiKey!);
+	else headers.set("x-api-key", access.apiKey!);
 	headers.set("accept", "application/json");
 	if (family === "claude") headers.set("anthropic-version", "2026-10-21");
 	return headers;
@@ -82,6 +84,13 @@ function support(value: unknown): boolean | undefined {
 
 function catalogRecord(family: RelayFamily, item: Record<string, unknown> & { id: string }): CatalogRecord {
 	const record: CatalogRecord = { id: item.id };
+	if (family === "gemini") {
+		if (validId(item.displayName)) record.name = item.displayName;
+		if (positiveLimit(item.inputTokenLimit)) record.contextWindow = item.inputTokenLimit;
+		if (positiveLimit(item.outputTokenLimit)) record.maxTokens = item.outputTokenLimit;
+		if (typeof item.thinking === "boolean") record.reasoning = item.thinking;
+		return record;
+	}
 	if (family !== "claude") return record;
 	if (validId(item.display_name)) record.name = item.display_name;
 	// Anthropic documents this as the maximum input context window, not a sum of limits.
@@ -100,8 +109,12 @@ function catalogRecord(family: RelayFamily, item: Record<string, unknown> & { id
 
 function isCandidate(family: RelayFamily, id: string): boolean {
 	if (id.includes("/")) return false;
-	const belongs = family === "claude" ? /^claude-.+/i.test(id) : /^(?:(?:gpt|chatgpt|codex)-.+|o\d+(?:-.+)?)$/i.test(id);
-	return belongs && !/(?:^|[-_.])(?:image|audio|realtime|embedding|embeddings|tts|transcribe|transcription|speech)(?:$|[-_.])/i.test(id);
+	const belongs = family === "claude"
+		? /^claude-.+/i.test(id)
+		: family === "gemini"
+			? /^gemini-.+/i.test(id)
+			: /^(?:(?:gpt|chatgpt|codex)-.+|o\d+(?:-.+)?)$/i.test(id);
+	return belongs && !/(?:^|[-_.])(?:image|audio|realtime|embedding|embeddings|tts|transcribe|transcription|speech|imagen|veo|aqa|bisection)(?:$|[-_.])/i.test(id);
 }
 
 async function responseBody(url: URL, headers: Headers, options: CatalogFetchOptions): Promise<unknown> {
@@ -183,6 +196,39 @@ async function collectCatalog(
 	let more: boolean;
 	do {
 		const body = await responseBody(url, headers, options);
+		if (family === "gemini") {
+			if (!object(body) || !Array.isArray(body.models)) throw new CatalogFetchError("invalid-response");
+			for (const item of body.models) {
+				if (!object(item) || !validId(item.name)) throw new CatalogFetchError("invalid-response");
+				const rawId = item.name.startsWith("models/") ? item.name.slice("models/".length) : item.name;
+				if (!validId(rawId)) throw new CatalogFetchError("invalid-response");
+				if (item.supportedGenerationMethods !== undefined && !Array.isArray(item.supportedGenerationMethods)) {
+					throw new CatalogFetchError("invalid-response");
+				}
+				const signature = canonical(item);
+				const previous = seen.get(rawId);
+				if (previous !== undefined && previous !== signature) throw new CatalogFetchError("conflicting-model");
+				seen.set(rawId, signature);
+				const supportsChat = !Array.isArray(item.supportedGenerationMethods)
+					|| item.supportedGenerationMethods.includes("generateContent");
+				if (supportsChat && isCandidate(family, rawId)) {
+					records.set(rawId, catalogRecord(family, { ...item, id: rawId }));
+				}
+			}
+			more = false;
+			if (body.nextPageToken !== undefined && body.nextPageToken !== null) {
+				if (typeof body.nextPageToken !== "string") throw new CatalogFetchError("invalid-pagination");
+				if (body.nextPageToken.length > 0) {
+					if (!validId(body.nextPageToken) || cursors.has(body.nextPageToken)) {
+						throw new CatalogFetchError("invalid-pagination");
+					}
+					cursors.add(body.nextPageToken);
+					url.searchParams.set("pageToken", body.nextPageToken);
+					more = true;
+				}
+			}
+			continue;
+		}
 		if (!object(body) || !Array.isArray(body.data)) throw new CatalogFetchError("invalid-response");
 		for (const item of body.data) {
 			if (!object(item) || !validId(item.id)) throw new CatalogFetchError("invalid-response");
@@ -245,7 +291,9 @@ function modelCost(apiCost: CatalogRecord["cost"], referenceCost: CatalogRecord[
 function modelCompat(family: RelayFamily, reference: CatalogRecord["compat"], facts: CatalogRecord["compat"]): CatalogRecord["compat"] {
 	const allowed = family === "claude"
 		? ["supportsEagerToolInputStreaming", "supportsLongCacheRetention", "supportsCacheControlOnTools", "supportsTemperature", "forceAdaptiveThinking", "allowEmptySignature", "supportsStrictTools", "supportsMidConvoEffort", "supportsMidConvoSystemMessages", "supportsMidConvoToolChanges"]
-		: ["supportsDeveloperRole", "supportsMidConvoSystemMessages", "supportsLongCacheRetention", "supportsStrictMode", "supportsOpenAIGrammarTools", "supportsAdditionalTools", "supportsToolSearch", "supportsExplicitPromptCacheMode", "supportsMidConvoEffort", "supportsMaxOutputTokens"];
+		: family === "codex"
+			? ["supportsDeveloperRole", "supportsMidConvoSystemMessages", "supportsLongCacheRetention", "supportsStrictMode", "supportsOpenAIGrammarTools", "supportsAdditionalTools", "supportsToolSearch", "supportsExplicitPromptCacheMode", "supportsMidConvoEffort", "supportsMaxOutputTokens"]
+			: [];
 	const compat: Record<string, boolean> = {};
 	for (const source of [reference, facts]) {
 		if (!object(source)) continue;
@@ -270,8 +318,8 @@ function modelThinking(reference: CatalogRecord["thinkingLevelMap"], facts: Cata
 export function buildModels(
 	family: RelayFamily, accessBaseUrl: string, records: readonly CatalogRecord[],
 ): readonly Model<Api>[] {
-	const api = family === "claude" ? "anthropic-messages" : "openai-responses";
-	const builtin: readonly Model<Api>[] = getBuiltinModels(family === "claude" ? "anthropic" : "openai");
+	const api = family === "claude" ? "anthropic-messages" : family === "codex" ? "openai-responses" : "google-generative-ai";
+	const builtin: readonly Model<Api>[] = getBuiltinModels(family === "claude" ? "anthropic" : family === "codex" ? "openai" : "google");
 	return records.map((record) => {
 		const reference = builtin.find((model) => model.id === record.id && model.api === api);
 		const contextWindow = record.contextWindow ?? reference?.contextWindow ?? 32_768;

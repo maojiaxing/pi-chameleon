@@ -102,7 +102,7 @@ test("hooks cannot change native reasoning, effort, or context semantics", async
 				for (const [field, injection] of Object.entries({
 					thinking: { type: "adaptive" },
 					output_config: { effort: "max" },
-					context_management: { edits: [{ type: "clear_thinking_20251015", keep: "all" }] },
+					context_management: { edits: [{ type: "clear_thinking_20251015", keep: "none" }] },
 				})) {
 					await t.test(`${simple ? "simple" : "raw"}/${compat ? "false" : "missing"}/reasoning=${reasoning}/${field}`, async () => {
 						const mock = capture(claudeTextResponse);

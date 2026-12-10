@@ -3,6 +3,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { claudeCodeStream, claudeCodeStreamSimple } from "../claude/stream.ts";
 import { codexStream, codexStreamSimple } from "../codex/stream.ts";
+import { geminiStream, geminiStreamSimple } from "../gemini/stream.ts";
 import { buildModels, CatalogFetchError, fetchCatalog } from "./catalog.ts";
 import { installChameleonRouting } from "./routing.ts";
 import type { CatalogSnapshot, ChameleonProviderId, DiscoveryAccess, DiscoveryClock, RelayFamily, SnapshotRepository, SnapshotState, SnapshotToken } from "./types.ts";
@@ -19,6 +20,7 @@ export interface DiscoveryProviderDependencies {
 	resolveAccess(): Promise<DiscoveryAccess | undefined>;
 	onChange?(state: DiscoveryState): void;
 	claudeStreams?: { stream: typeof claudeCodeStream; streamSimple: typeof claudeCodeStreamSimple };
+	geminiStreams?: { stream: typeof geminiStream; streamSimple: typeof geminiStreamSimple };
 }
 
 /** Canonicalize actual HTTP headers, including case folding and null deletions. */
@@ -59,11 +61,17 @@ export function createDiscoveryProvider(family: RelayFamily, deps: DiscoveryProv
 	const jobCurrent = (candidate: CatalogJob) => !disposed && job === candidate && revision === candidate.revision
 		&& identity === candidate.identity && !candidate.controller.signal.aborted;
 	const base = createProvider({
-		id, name: family === "claude" ? "Chameleon Claude (Claude Code disguise)" : "Chameleon Codex (Codex CLI disguise)",
+		id, name: family === "claude"
+			? "Chameleon Claude (Claude Code disguise)"
+			: family === "codex"
+				? "Chameleon Codex (Codex CLI disguise)"
+				: "Chameleon Gemini (Antigravity disguise)",
 		auth: { apiKey: envApiKeyAuth("Relay API key", []) }, models: [],
 		api: family === "claude"
 			? deps.claudeStreams ?? { stream: claudeCodeStream, streamSimple: claudeCodeStreamSimple }
-			: { stream: codexStream, streamSimple: codexStreamSimple },
+			: family === "codex"
+				? { stream: codexStream, streamSimple: codexStreamSimple }
+				: deps.geminiStreams ?? { stream: geminiStream, streamSimple: geminiStreamSimple },
 	});
 	const provider: Provider = {
 		...base, getModels: () => models, getAllModels: () => models,

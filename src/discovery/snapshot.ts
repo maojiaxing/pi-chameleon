@@ -113,7 +113,8 @@ interface Claim extends Envelope {
 }
 
 const MAX_BYTES = 1024 * 1024;
-const validProvider = (value: unknown): value is ChameleonProviderId => value === "chameleon-claude" || value === "chameleon-codex";
+const validProvider = (value: unknown): value is ChameleonProviderId =>
+	value === "chameleon-claude" || value === "chameleon-codex" || value === "chameleon-gemini";
 const validIdentity = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 
 async function syncFile(path: string): Promise<void> {

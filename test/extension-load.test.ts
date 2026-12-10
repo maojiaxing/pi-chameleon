@@ -27,7 +27,7 @@ test("real pi 1.5.0 loader registers native CLI adapters from models.json with n
 		const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
 			!name.startsWith("ANTHROPIC_") && !name.startsWith("CLAUDE_") &&
 			!name.startsWith("CHAMELEON_") && !name.startsWith("PI_") &&
-			!name.startsWith("OPENAI_"),
+			!name.startsWith("OPENAI_") && !name.startsWith("GEMINI_") && !name.startsWith("GOOGLE_"),
 		));
 		await writeFile(join(config, "models.json"), JSON.stringify({
 			providers: {
@@ -35,6 +35,8 @@ test("real pi 1.5.0 loader registers native CLI adapters from models.json with n
 					models: [{ id: "relay-custom-claude", api: "anthropic-messages", name: "Explicit Claude fixture", reasoning: false }] },
 				"chameleon-codex": { baseUrl: "https://relay.example.com/v1", apiKey: "offline-fixture-key",
 					models: [{ id: "relay-custom-codex", api: "openai-responses", name: "Explicit Codex fixture", reasoning: false }] },
+				"chameleon-gemini": { baseUrl: "https://relay.example.com/v1beta", apiKey: "offline-fixture-key",
+					models: [{ id: "relay-custom-gemini", api: "google-generative-ai", name: "Explicit Gemini fixture", reasoning: false }] },
 			},
 		}));
 		Object.assign(env, {
@@ -49,8 +51,10 @@ test("real pi 1.5.0 loader registers native CLI adapters from models.json with n
 		], { cwd: workspace, env, timeout: 45_000 });
 		assert.match(stdout, /chameleon-claude\s+relay-custom-claude/);
 		assert.match(stdout, /chameleon-codex\s+relay-custom-codex/);
+		assert.match(stdout, /chameleon-gemini\s+relay-custom-gemini/);
 		assert.doesNotMatch(stdout, /chameleon-claude\s+claude-(?:opus|sonnet)-/);
 		assert.doesNotMatch(stdout, /chameleon-codex\s+gpt-5\./);
+		assert.doesNotMatch(stdout, /chameleon-gemini\s+gemini-2\.5-/);
 		assert.doesNotMatch(stderr, /Failed to load|Cannot find module|Error:/);
 	} finally {
 		await rm(temp, { recursive: true, force: true });

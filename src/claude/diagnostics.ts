@@ -1,12 +1,23 @@
 import { randomUUID } from "node:crypto";
 import type { FetchFunction, StreamOptions } from "@earendil-works/pi-ai";
+import {
+	ANTIGRAVITY_GOOG_API_CLIENT,
+	ANTIGRAVITY_IDENTITY,
+	ANTIGRAVITY_USER_AGENT,
+	ANTIGRAVITY_VERSION,
+} from "../gemini/identity.ts";
+import { geminiStream, geminiStreamSimple } from "../gemini/stream.ts";
+import { CLAUDE_CODE_VERSION } from "./identity.ts";
 import { claudeCodeStream, claudeCodeStreamSimple } from "./stream.ts";
 
 type Stage = "adapted" | "final-observed" | "dispatched" | "http" | "terminal";
 type Failure = "unknown" | "hook" | "transport-unknown" | "http-error" | "stream-error" | "cancelled";
+type DiagnosticRule =
+	| { name: "claude-code"; version: typeof CLAUDE_CODE_VERSION; applied: boolean }
+	| { name: "antigravity"; version: typeof ANTIGRAVITY_VERSION; applied: boolean };
 interface Summary {
 	id: string;
-	rules: { name: "claude-code"; version: "2.1.274"; applied: boolean }[];
+	rules: DiagnosticRule[];
 	stages: Stage[];
 	toolCount?: number;
 	blockCount?: number;
@@ -45,7 +56,7 @@ function object(value: unknown): Record<string, unknown> | undefined {
 }
 
 /** Only allowlisted primitives leave this transient final-wire projection. */
-function project(input: Parameters<FetchFunction>[0], init: Parameters<FetchFunction>[1], summary: Summary): void {
+function projectClaude(input: Parameters<FetchFunction>[0], init: Parameters<FetchFunction>[1], summary: Summary): void {
 	// Never read or clone a Request/Response stream. Safety transport supplies JSON text.
 	if (typeof init?.body !== "string") { summary.incomplete = true; return; }
 	const body = object(JSON.parse(init.body));
@@ -73,6 +84,44 @@ function project(input: Parameters<FetchFunction>[0], init: Parameters<FetchFunc
 	const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
 	summary.identityConsistent = typeof identity?.session_id === "string"
 		&& identity.session_id === headers.get("x-claude-code-session-id");
+}
+
+function projectGemini(input: Parameters<FetchFunction>[0], init: Parameters<FetchFunction>[1], summary: Summary): void {
+	// Never read or clone a Request/Response stream. Safety transport supplies JSON text.
+	if (typeof init?.body !== "string") { summary.incomplete = true; return; }
+	const body = object(JSON.parse(init.body));
+	if (!body) { summary.incomplete = true; return; }
+	let toolCount = 0;
+	if (Array.isArray(body.tools)) {
+		for (const tool of body.tools) {
+			const declarations = object(tool)?.functionDeclarations;
+			if (Array.isArray(declarations)) toolCount += declarations.length;
+		}
+	}
+	const systemParts = Array.isArray(object(body.systemInstruction)?.parts)
+		? object(body.systemInstruction)!.parts as unknown[] : [];
+	let blockCount = systemParts.length;
+	if (Array.isArray(body.contents)) {
+		for (const entry of body.contents) {
+			const parts = object(entry)?.parts;
+			if (Array.isArray(parts)) blockCount += parts.length;
+		}
+	}
+	summary.toolCount = toolCount;
+	summary.blockCount = blockCount;
+	const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
+	const traceId = headers.get("x-trace-id");
+	summary.identityConsistent = headers.get("accept") === "text/event-stream"
+		&& headers.get("accept-encoding") === "identity"
+		&& headers.get("content-type") === "application/json"
+		&& headers.get("user-agent") === ANTIGRAVITY_USER_AGENT
+		&& headers.get("x-goog-api-client") === ANTIGRAVITY_GOOG_API_CLIENT
+		&& typeof traceId === "string"
+		&& /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(traceId)
+		&& headers.get("x-client-name") === null
+		&& headers.get("x-client-version") === null
+		&& headers.get("x-vscode-sessionid") === null
+		&& object(systemParts[0])?.text === ANTIGRAVITY_IDENTITY;
 }
 
 /** Per extension invocation, disabled by default; only bounded safe summaries retained. */
@@ -117,10 +166,16 @@ export class ClaudeDiagnostics {
 		} catch { this.markIncomplete(); }
 	}
 
-	readonly stream: typeof claudeCodeStream = (model, context, options) => this.observe(claudeCodeStream, model, context, options);
-	readonly streamSimple: typeof claudeCodeStreamSimple = (model, context, options) => this.observe(claudeCodeStreamSimple, model, context, options);
+	readonly stream: typeof claudeCodeStream = (model, context, options) => this.observe("claude", claudeCodeStream, model, context, options);
+	readonly streamSimple: typeof claudeCodeStreamSimple = (model, context, options) => this.observe("claude", claudeCodeStreamSimple, model, context, options);
+	readonly geminiStream: typeof geminiStream = (model, context, options) => this.observe("gemini", geminiStream, model, context, options);
+	readonly geminiStreamSimple: typeof geminiStreamSimple = (model, context, options) => this.observe("gemini", geminiStreamSimple, model, context, options);
 
-	private observe(delegate: typeof claudeCodeStream, ...args: Parameters<typeof claudeCodeStream>): ReturnType<typeof claudeCodeStream> {
+	private observe(
+		protocol: "claude" | "gemini",
+		delegate: typeof claudeCodeStream,
+		...args: Parameters<typeof claudeCodeStream>
+	): ReturnType<typeof claudeCodeStream> {
 		const [model, context, options] = args;
 		if (!this.enabled) return delegate(...args);
 		if (!this.sessionId || options?.sessionId !== this.sessionId || diagnosticsForSession(this.sessionId) !== this) {
@@ -130,7 +185,10 @@ export class ClaudeDiagnostics {
 		const epoch = this.epoch;
 		let summary: Summary;
 		try {
-			summary = { id: randomUUID(), rules: [{ name: "claude-code", version: "2.1.274", applied: false }], stages: [], incomplete: false };
+			const rule: DiagnosticRule = protocol === "claude"
+				? { name: "claude-code", version: CLAUDE_CODE_VERSION, applied: false }
+				: { name: "antigravity", version: ANTIGRAVITY_VERSION, applied: false };
+			summary = { id: randomUUID(), rules: [rule], stages: [], incomplete: false };
 			this.inflight.set(summary.id, summary);
 		} catch { this.markIncomplete(); return delegate(...args); }
 		const current = () => epoch === this.epoch && this.enabled && this.inflight.get(summary.id) === summary;
@@ -159,6 +217,7 @@ export class ClaudeDiagnostics {
 			this.inflight.delete(summary.id);
 			this.latest = summary;
 		});
+		const project = protocol === "claude" ? projectClaude : projectGemini;
 		const transport = options?.fetch ?? globalThis.fetch;
 		const observed: StreamOptions = {
 			...options,

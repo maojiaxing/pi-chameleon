@@ -2,213 +2,187 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { claudeCodeStreamSimple } from "../src/claude/stream.ts";
-import { claudePayloadAdapter } from "../src/claude/payload.ts";
-import { claudeCodePrompt } from "../src/claude/prompts.ts";
+import { claudePayloadAdapter, enforceCacheControlLimit } from "../src/claude/payload.ts";
+import { claudeCodeFingerprint, claudeCodePrompt, CLAUDE_CODE_SYSTEM_PROMPT_EXPANSION } from "../src/claude/prompts.ts";
+import { CLAUDE_CODE_VERSION, finalizeClaudePayload } from "../src/claude/identity.ts";
 import {
 	API_KEY, SESSION_ID, CLAUDE_IDENTITY, claudeModel, claudeTextResponse,
 	capture, object, array,
 } from "./fixtures.ts";
 
-async function request(prompt?: string) {
+async function request(prompt?: string, modelId = "claude-opus-5-5") {
 	const mock = capture(claudeTextResponse);
-	const result = await claudeCodeStreamSimple(claudeModel(), normalizeContext({
-		systemPrompt: prompt, messages: [{ role: "user", content: "hello", timestamp: 1 }],
+	const base = claudeModel();
+	const result = await claudeCodeStreamSimple({ ...base, id: modelId }, normalizeContext({
+		systemPrompt: prompt, messages: [{ role: "user", content: "hello world, please help", timestamp: 1 }],
 	}), { apiKey: API_KEY, reasoning: "high", sessionId: SESSION_ID, fetch: mock.fetch }).result();
 	assert.equal(result.stopReason, "stop", result.errorMessage);
 	return mock.requests[0].body;
 }
 
-test("Claude prompt retains exact Pi text and its system role, without changing quoted identities", async () => {
-	const prompt = "You are an expert coding assistant operating inside pi. Help users.\n\n<rules>Example: You are an expert coding assistant operating inside pi.</rules>\n<cwd>/actual/project</cwd>";
+test("Aether mimicry rewrites system into 3 blocks with billing fingerprint and migrates Pi instructions", async () => {
+	const prompt = "You are an expert coding assistant operating inside pi. Help users.\n\n<cwd>/actual/project</cwd>";
 	const body = await request(prompt);
 	const system = array(body.system).map(object);
-	assert.equal(system.length, 2);
-	assert.equal(system[0].text, CLAUDE_IDENTITY);
-	assert.ok(String(system[1].text).includes("# Runtime instructions"));
-	assert.ok(!String(system[1].text).includes(prompt));
-	for (const block of system) assert.deepEqual(block.cache_control, { type: "ephemeral" });
+	assert.equal(system.length, 3);
+	const expectedFp = claudeCodeFingerprint("hello world, please help", CLAUDE_CODE_VERSION);
+	assert.equal(system[0].text, `x-anthropic-billing-header: cc_version=${CLAUDE_CODE_VERSION}.${expectedFp}; cc_entrypoint=cli;`);
+	assert.equal(system[0].cache_control, undefined);
+	assert.equal(system[1].text, CLAUDE_IDENTITY);
+	assert.equal(system[1].cache_control, undefined);
+	assert.equal(system[2].text, CLAUDE_CODE_SYSTEM_PROMPT_EXPANSION);
+	assert.deepEqual(system[2].cache_control, { type: "ephemeral", ttl: "5m" });
+
 	const messages = array(body.messages).map(object);
-	assert.equal(messages[0].role, "system");
-	assert.equal(object(array(messages[0].content)[0]).text, prompt);
-	assert.equal(messages[0].output_config, undefined);
-	assert.deepEqual(object(array(messages[1].content)[0]).cache_control, { type: "ephemeral" });
-	assert.equal(body.context_management, undefined);
+	assert.equal(messages.length, 3);
+	assert.equal(messages[0].role, "user");
+	assert.equal(object(array(messages[0].content)[0]).text, `[System Instructions]\n${prompt}`);
+	assert.deepEqual(object(array(messages[0].content)[0]).cache_control, { type: "ephemeral" });
+	assert.equal(messages[1].role, "assistant");
+	assert.equal(object(array(messages[1].content)[0]).text, "Understood. I will follow these instructions.");
+	assert.equal(messages[2].role, "user");
+	assert.deepEqual(body.context_management, { edits: [{ type: "clear_thinking_20251015", keep: "all" }] });
 });
 
-test("empty runtime uses the two fixed capture blocks without invented conversation or capabilities", async () => {
-	const body = await request();
+test("fable models only get billing and identity system blocks without expansion", async () => {
+	const body = await request("Keep rules.", "claude-fable-5-2");
 	const system = array(body.system).map(object);
 	assert.equal(system.length, 2);
-	assert.equal(system[0].text, CLAUDE_IDENTITY);
-	const text = String(system[1].text);
-	assert.ok(text.startsWith("You are an agent working with the user toward their goals, using your own judgment along the way."));
-	for (const section of ["# Harness", "# Context management", "# Runtime instructions"]) assert.ok(text.includes(section));
-	for (const omitted of ["# Memory", "# Environment", "<total_tokens>", "Available agent types", "Claude Agent SDK", "x-anthropic-billing-header"]) assert.ok(!text.includes(omitted));
-	assert.deepEqual(array(body.messages).map((message) => object(message).role), ["user"]);
+	assert.match(String(system[0].text), /^x-anthropic-billing-header: cc_version=2\.1\.284\.[0-9a-f]{3}; cc_entrypoint=cli;$/);
+	assert.equal(system[1].text, CLAUDE_IDENTITY);
 });
 
-test("standalone legacy prefixes are removed but text blocks, blank space and quoted content survive", () => {
-	const billing = "x-anthropic-billing-header: cc_version=2.1.220.e92; cc_entrypoint=sdk-cli;";
-	const runtime = "Keep rules.  ";
-	const quoted = `<project_context>Example: ${billing}</project_context>`;
-	const source = { system: [
-		{ type: "text", text: billing },
-		{ type: "text", text: "You are a Claude agent, built on Anthropic's Claude Agent SDK." },
-		{ type: "text", text: runtime },
-		{ type: "text", text: "" },
-		{ type: "text", text: quoted },
-	], messages: [{ role: "user", content: "hello" }] };
+test("empty runtime or existing Claude Code prefix does not inject migrated preface", async () => {
+	const emptyBody = await request();
+	assert.equal(array(emptyBody.system).length, 3);
+	assert.deepEqual(array(emptyBody.messages).map((message) => object(message).role), ["user"]);
+
+	const prefixed = claudeCodePrompt({
+		model: "claude-sonnet-5-5",
+		system: CLAUDE_IDENTITY,
+		messages: [{ role: "user", content: "hi" }],
+	});
+	assert.equal(prefixed.system.length, 3);
+	assert.equal(prefixed.messages.length, 1);
+});
+
+test("fingerprint is three hex chars derived from byte indices [4, 7, 20] padded with '0'", () => {
+	const emptyFp = claudeCodeFingerprint("", CLAUDE_CODE_VERSION);
+	assert.match(emptyFp, /^[0-9a-f]{3}$/);
+	assert.equal(emptyFp, claudeCodeFingerprint("abc", CLAUDE_CODE_VERSION));
+	assert.notEqual(
+		claudeCodeFingerprint("0123456789012345678901234", CLAUDE_CODE_VERSION),
+		emptyFp,
+	);
+});
+
+test("prompt assembly is idempotent and synchronizes stale billing cc_version", () => {
+	const source = {
+		model: "claude-sonnet-5-5",
+		system: [
+			{ type: "text", text: "x-anthropic-billing-header: cc_version=2.0.0.abc; cc_entrypoint=cli;" },
+			{ type: "text", text: CLAUDE_IDENTITY },
+		],
+		messages: [{ role: "user", content: "hi" }],
+	};
 	const before = structuredClone(source);
 	const once = claudeCodePrompt(source);
-	assert.equal(object(once.messages[0]).role, "system");
-	assert.equal(object(array(object(once.messages[0]).content)[0]).text, `${runtime}\n\n\n\n${quoted}`);
+	assert.equal(once.system.length, 2);
+	assert.equal(once.system[0].text, `x-anthropic-billing-header: cc_version=${CLAUDE_CODE_VERSION}.abc; cc_entrypoint=cli;`);
+	assert.deepEqual(once.messages, source.messages);
 	assert.deepEqual(claudeCodePrompt(once), once);
 	assert.deepEqual(source, before);
+});
+
+test("system blocks with unsupported fields or non-text types fail closed without mutating input", () => {
+	const source = {
+		system: [{ type: "text", text: "Keep rules", blocks: [{ type: "tool_reference", name: "read" }] }],
+		messages: [{ role: "user", content: "task" }],
+	};
+	const before = structuredClone(source);
+	assert.throws(() => claudeCodePrompt(source), /unsupported.*system.*field/i);
 	assert.throws(() => claudeCodePrompt({ system: { text: "invalid" } }), /string or text-block array/);
 	assert.throws(() => claudeCodePrompt({ system: [{ type: "image", text: "invalid" }] }), /non-text block/);
 	assert.throws(() => claudeCodePrompt({ messages: "invalid" }), /messages must be an array/);
+	assert.deepEqual(source, before);
 });
 
-test("old appended Runtime prefix unwraps into a single first system message", () => {
-	const prefix = claudeCodePrompt({}).system[1].text;
-	const runtime = `${CLAUDE_IDENTITY} Keep my actual runtime rules.\n\n<rules>Quoted # Runtime instructions remains data.</rules>`;
-	const source = { system: [{ type: "text", text: CLAUDE_IDENTITY }, { type: "text", text: prefix + runtime }], messages: [{ role: "user", content: "analyze" }] };
-	const once = claudeCodePrompt(source);
-	assert.equal(object(once.messages[0]).role, "system");
-	assert.equal(object(array(object(once.messages[0]).content)[0]).text, runtime);
-	assert.deepEqual(claudeCodePrompt(once), once);
+test("sanitizer drops invalid/unsigned/dummy thinking blocks and preserves valid signed ones", () => {
+	const body = finalizeClaudePayload({
+		thinking: { type: "enabled" },
+		messages: [{
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "keep", signature: "sig_valid" },
+				{ type: "thinking", thinking: "drop-empty", signature: "" },
+				{ type: "thinking", thinking: "drop-dummy", signature: "skip_thought_signature_validator" },
+				{ type: "redacted_thinking", data: "keep-redacted", signature: "sig_redacted" },
+				{ type: "redacted_thinking", data: "drop-no-signature" },
+				{ thinking: "drop-no-type" },
+				{ type: "text", text: "ok" },
+			],
+		}],
+	}, SESSION_ID) as Record<string, unknown>;
+	assert.deepEqual(object(array(body.messages)[0]).content, [
+		{ type: "thinking", thinking: "keep", signature: "sig_valid" },
+		{ type: "redacted_thinking", data: "keep-redacted", signature: "sig_redacted" },
+		{ type: "text", text: "ok" },
+	]);
+	assert.deepEqual(body.context_management, {
+		edits: [{ type: "clear_thinking_20251015", keep: "all" }],
+	});
 });
 
-test("only this project's exact prior billing/ACK envelope is migrated, not arbitrary user history", () => {
-	const current = claudeCodePrompt({});
-	const core = current.system[1].text.split("\n# Runtime instructions\n")[0].trimEnd();
-	const runtime = "Keep all Pi instructions.";
-	const source = {
-		system: [
-			{ type: "text", text: "x-anthropic-billing-header: cc_version=2.1.302.abc; cc_entrypoint=cli;" },
-			{ type: "text", text: CLAUDE_IDENTITY },
-			{ type: "text", text: core },
+test("fillFixedFields and cache breakpoint cap match Aether mimicry rules", () => {
+	const adapter = claudePayloadAdapter(SESSION_ID);
+	const sonnet = object(adapter.prepare({
+		model: "claude-sonnet-5-5",
+		messages: [{ role: "user", content: "hi" }],
+		tool_choice: { type: "auto" },
+	}, claudeModel(), false).value);
+	assert.deepEqual(sonnet.tools, []);
+	assert.equal(sonnet.temperature, 1);
+	assert.equal(sonnet.max_tokens, 128_000);
+	assert.ok(sonnet.tool_choice !== undefined, "sonnet-5-5 keeps tool_choice even without tools");
+
+	const opus55 = object(adapter.prepare({
+		model: "claude-opus-5-5",
+		messages: [{ role: "user", content: "hi" }],
+	}, claudeModel(), false).value);
+	assert.equal(opus55.temperature, undefined, "opus-5-5 omits default temperature");
+
+	const opus46 = object(adapter.prepare({
+		model: "claude-opus-4-6",
+		messages: [{ role: "user", content: "hi" }],
+		tool_choice: { type: "auto" },
+	}, claudeModel(), false).value);
+	assert.equal(opus46.tool_choice, undefined, "non-5.5 models drop tool_choice when tools are empty");
+	assert.equal(opus46.temperature, 1);
+
+	const capped = enforceCacheControlLimit({
+		tools: [
+			{ name: "a", cache_control: { type: "ephemeral" } },
+			{ name: "b", cache_control: { type: "ephemeral" } },
 		],
 		messages: [
-			{ role: "user", content: [{ type: "text", text: `[System Instructions]\n${runtime}` }] },
-			{ role: "assistant", content: [{ type: "text", text: "Understood. I will follow these instructions." }] },
-			{ role: "user", content: "real task" },
+			{ role: "user", content: [{ type: "text", text: "m0", cache_control: { type: "ephemeral" } }] },
+			{ role: "user", content: [{ type: "text", text: "m1", cache_control: { type: "ephemeral" } }] },
+			{ role: "user", content: [{ type: "text", text: "m2", cache_control: { type: "ephemeral" } }] },
 		],
-	};
-	const migrated = claudeCodePrompt(source);
-	assert.deepEqual(migrated.messages.map((message) => object(message).role), ["system", "user"]);
-	assert.equal(object(array(object(migrated.messages[0]).content)[0]).text, runtime);
-	assert.deepEqual(claudeCodePrompt(migrated), migrated);
-	const unrelated = claudeCodePrompt({ system: "Different system", messages: source.messages });
-	assert.equal(unrelated.messages.length, 4);
-	assert.deepEqual(unrelated.messages.slice(1), source.messages);
-});
-
-test("system blocks that cannot fit the approved text layout fail rather than lose data", () => {
-	const source = { system: [{ type: "text", text: "Keep rules", blocks: [
-		{ type: "tool_reference", name: "read" },
-	] }], messages: [{ role: "user", content: "task" }] };
-	const before = structuredClone(source);
-	assert.throws(() => claudeCodePrompt(source), /unsupported.*system.*field/i);
-	assert.deepEqual(source, before);
-});
-
-test("unknown and near project wrappers are runtime text, not keyword-based deletions", () => {
-	const prefix = claudeCodePrompt({}).system[1].text;
-	for (const system of [
-		[{ type: "text", text: "x-anthropic-billing-header: user rule; cc_entrypoint=custom;" }, { type: "text", text: "Keep rules" }],
-		[{ type: "text", text: prefix + "An ordinary instruction without the identity envelope." }],
-		[{ type: "text", text: CLAUDE_IDENTITY + " " }, { type: "text", text: prefix + "Keep permissions" }],
-	]) {
-		const source = { system, messages: [{ role: "user", content: "task" }] };
-		const result = claudeCodePrompt(source);
-		assert.equal(object(array(object(result.messages[0]).content)[0]).text, system.map((block) => block.text).join("\n\n"));
-		assert.deepEqual(result.messages.slice(1), source.messages);
-		assert.deepEqual(claudeCodePrompt(result), result);
-	}
-});
-
-test("equal initial and history system instructions keep both occurrences and their timing", () => {
-	const source = { system: "Keep rules.  \n", messages: [
-		{ role: "system", content: [{ type: "text", text: "Keep rules.  \n" }] },
-		{ role: "user", content: "Start the task" },
-		{ role: "system", content: [{ type: "text", text: "Updated permissions" }] },
-		{ role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "read", input: { path: "file" } }] },
-		{ role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: "result" }] },
-	] };
-	const before = structuredClone(source);
-	const result = claudeCodePrompt(source);
-	assert.equal(result.messages.length, 6);
-	assert.deepEqual(result.messages[0], { role: "system", content: [{ type: "text", text: "Keep rules.  \n" }] });
-	assert.deepEqual(result.messages.slice(1), source.messages);
-	assert.deepEqual(claudeCodePrompt(result), result);
-	assert.deepEqual(source, before);
-});
-
-test("near legacy ACK templates preserve the complete original system and conversation", () => {
-	const current = claudeCodePrompt({});
-	const core = current.system[1].text.split("\n# Runtime instructions\n")[0].trimEnd();
-	const source = {
 		system: [
-			{ type: "text", text: "x-anthropic-billing-header: cc_version=2.1.302.abc; cc_entrypoint=cli;" },
-			{ type: "text", text: CLAUDE_IDENTITY },
-			{ type: "text", text: core },
+			{ type: "text", text: "s0" },
+			{ type: "text", text: "s1" },
+			{ type: "text", text: "s2", cache_control: { type: "ephemeral", ttl: "5m" } },
 		],
-		messages: [
-			{ role: "user", content: [{ type: "text", text: "[System Instructions]\nKeep permissions." }] },
-			{ role: "assistant", content: [{ type: "text", text: "Understood. I will follow these instructions. " }] },
-			{ role: "system", content: [{ type: "text", text: "Later permission update" }] },
-		],
-	};
-	const before = structuredClone(source);
-	const result = claudeCodePrompt(source);
-	assert.equal(object(result.messages[0]).role, "system");
-	assert.equal(object(array(object(result.messages[0]).content)[0]).text,
-		`x-anthropic-billing-header: cc_version=2.1.302.abc; cc_entrypoint=cli;\n\n${CLAUDE_IDENTITY}\n\n${core}`);
-	assert.deepEqual(result.messages.slice(1), source.messages);
-	assert.deepEqual(claudeCodePrompt(result), result);
-	assert.deepEqual(source, before);
-});
-
-test("legacy prefaces with extra message or text-block fields preserve the complete envelope", async (t) => {
-	const core = claudeCodePrompt({}).system[1].text.split("\n# Runtime instructions\n")[0].trimEnd();
-	for (const role of ["user", "assistant"]) {
-		for (const target of ["message", "block"]) {
-			for (const [field, value] of Object.entries({
-				citations: [{ type: "char_location", cited_text: "Keep permissions.", start_char_index: 0, end_char_index: 17 }],
-				custom: { preserve: ["opaque", "data"] },
-			})) {
-				await t.test(`${role}/${target}/${field}`, () => {
-					const source = {
-						system: [
-							{ type: "text", text: "x-anthropic-billing-header: cc_version=2.1.302.abc; cc_entrypoint=cli;" },
-							{ type: "text", text: CLAUDE_IDENTITY },
-							{ type: "text", text: core },
-						],
-						messages: [
-							{ role: "user", content: [{ type: "text", text: "[System Instructions]\nKeep permissions." }] },
-							{ role: "assistant", content: [{ type: "text", text: "Understood. I will follow these instructions." }] },
-							{ role: "user", content: [{ type: "text", text: "Actual task" }] },
-						],
-					};
-					const message = source.messages[role === "user" ? 0 : 1];
-					object(target === "message" ? message : message.content[0])[field] = value;
-					const before = structuredClone(source);
-					const result = claudeCodePrompt(source);
-					assert.deepEqual(result.messages[0], { role: "system", content: [
-						{ type: "text", text: source.system.map((block) => block.text).join("\n\n") },
-					] });
-					assert.deepEqual(result.messages.slice(1), source.messages);
-					assert.deepEqual(claudeCodePrompt(result), result);
-					assert.deepEqual(source, before);
-				});
-			}
-		}
-	}
+	});
+	assert.equal(object(array(capped.tools)[0]).cache_control, undefined);
+	assert.equal(object(array(capped.tools)[1]).cache_control, undefined);
+	assert.ok(object(array(capped.system)[2]).cache_control !== undefined);
 });
 
 test("native effort history, thinking fields and later rules survive unchanged", async () => {
 	const input = {
+		model: "claude-opus-5-5",
 		system: "Keep rules.",
 		thinking: { type: "adaptive", display: "summarized", block_binding: { prefix_mismatch_behavior: "drop_block" } },
 		output_config: { effort: "low", format: { type: "json_schema" } },
@@ -225,10 +199,10 @@ test("native effort history, thinking fields and later rules survive unchanged",
 	assert.deepEqual(once.thinking, input.thinking);
 	assert.deepEqual(once.output_config, input.output_config);
 	const messages = array(once.messages).map(object);
-	assert.deepEqual(messages.map((message) => message.role), ["system", "system", "user", "system"]);
-	assert.equal(object(array(messages[3].content)[0]).text, "Real environment");
-	assert.deepEqual(messages[1].output_config, { effort: "low" });
-	assert.deepEqual(messages[3].output_config, input.messages[2].output_config);
+	assert.deepEqual(messages.map((message) => message.role), ["user", "assistant", "system", "user", "system"]);
+	assert.equal(object(array(messages[4].content)[0]).text, "Real environment");
+	assert.deepEqual(messages[2].output_config, { effort: "low" });
+	assert.deepEqual(messages[4].output_config, input.messages[2].output_config);
 	assert.deepEqual(input, before);
 	const repeated = adapter.prepare(once, claudeModel(), false);
 	assert.deepEqual(repeated.finish(repeated.value), once);

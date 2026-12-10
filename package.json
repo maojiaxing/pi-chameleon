@@ -1,7 +1,7 @@
 {
   "name": "pi-chameleon",
   "version": "0.2.0",
-  "description": "Pi extension: Claude Code and Codex CLI request compatibility with native Pi configuration",
+  "description": "Pi extension: Claude Code, Codex CLI, and Antigravity/Gemini request compatibility with native Pi configuration",
   "type": "module",
   "private": true,
   "keywords": [

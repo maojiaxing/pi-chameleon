@@ -73,6 +73,7 @@ test("Pi 1.5.0 raw/simple retention, scoped/process env and capability negotiati
 				const direct = await delegate(model, context(), { ...options, fetch: baseline.fetch }).result();
 				assert.equal(direct.stopReason, "stop", `${c.name}: ${direct.errorMessage}`);
 				const expected = c.retention === "none" ? [] : [{ type: "ephemeral", ...(c.ttl ? { ttl: c.ttl } : {}) }];
+				const expectedSystem = c.retention === "none" ? undefined : { type: "ephemeral", ttl: c.ttl ?? "5m" };
 				const nativeMarkers = markers(baseline.requests[0].body);
 				assert.deepEqual(nativeMarkers.length ? [nativeMarkers[0]] : [], expected, c.name);
 				assert.ok(nativeMarkers.every((marker) => JSON.stringify(marker) === JSON.stringify(expected[0])), c.name);
@@ -82,7 +83,7 @@ test("Pi 1.5.0 raw/simple retention, scoped/process env and capability negotiati
 					calls++;
 					const body = object(value);
 					assert.equal(markers(body).length, c.retention === "none" ? 0 : c.tools === false ? 3 : 4, c.name);
-					for (const marker of markers(body)) assert.deepEqual(marker, expected[0], c.name);
+					assert.deepEqual(object(array(body.system)[2]).cache_control, expectedSystem, c.name);
 					for (const block of array(body.system).map(object)) delete block.cache_control;
 					// Later option/env/model mutations must not change this request's snapshot.
 					if (options.env) options.env.PI_CACHE_RETENTION = "short";
@@ -92,7 +93,7 @@ test("Pi 1.5.0 raw/simple retention, scoped/process env and capability negotiati
 				} }).result();
 				assert.equal(result.stopReason, "stop", `${c.name}: ${result.errorMessage}`);
 				assert.equal(calls, 1);
-				for (const marker of markers(mock.requests[0].body)) assert.deepEqual(marker, expected[0], c.name);
+				assert.deepEqual(object(array(mock.requests[0].body.system)[2]).cache_control, expectedSystem, c.name);
 				assert.deepEqual(array(mock.requests[0].body.tools).map(object).map((tool) => tool.cache_control),
 					array(baseline.requests[0].body.tools).map(object).map((tool) => tool.cache_control), c.name);
 				if (c.process === undefined) delete process.env.PI_CACHE_RETENTION;

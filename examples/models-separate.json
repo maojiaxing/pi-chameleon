@@ -20,6 +20,15 @@
           }
         }
       }
+    },
+    "chameleon-gemini": {
+      "baseUrl": "https://gemini-relay.example.com/v1beta",
+      "apiKey": "replace-with-your-gemini-api-key",
+      "modelOverrides": {
+        "gemini-2.5-pro": {
+          "maxTokens": 8192
+        }
+      }
     }
   }
 }

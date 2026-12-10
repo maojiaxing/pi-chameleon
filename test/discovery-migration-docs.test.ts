@@ -38,20 +38,22 @@ test("all copyable provider JSON blocks match linked examples and retain native 
 	for (const [index, config] of examples.entries()) {
 		assert.ok(guide.includes(`(examples/${names[index]})`), "link every copyable example");
 		for (const id of Object.keys(config.providers)) {
-			assert.ok(["chameleon-claude", "chameleon-codex"].includes(id));
+			assert.ok(["chameleon-claude", "chameleon-codex", "chameleon-gemini"].includes(id));
 			const provider = config.providers[id];
 			assert.ok(Object.keys(provider).every((key) => ["baseUrl", "apiKey", "authHeader", "models", "modelOverrides"].includes(key)), "no extension-specific credentials scheme");
 			assert.ok(provider.baseUrl.startsWith("https://") && provider.baseUrl.includes("example.com"));
 			assert.ok(provider.apiKey.startsWith("replace-with-your-"), "examples never contain real keys");
 		}
 	}
-	for (const id of ["chameleon-claude", "chameleon-codex"]) {
+	for (const id of ["chameleon-claude", "chameleon-codex", "chameleon-gemini"]) {
 		assert.deepEqual(Object.keys(examples[0].providers[id]).sort(), ["apiKey", "baseUrl"]);
 		assert.equal(examples[1].providers[id].authHeader, true);
 		assert.ok(examples[2].providers[id].modelOverrides);
 	}
 	assert.notEqual(examples[2].providers["chameleon-claude"].baseUrl, examples[2].providers["chameleon-codex"].baseUrl);
+	assert.notEqual(examples[2].providers["chameleon-claude"].baseUrl, examples[2].providers["chameleon-gemini"].baseUrl);
 	assert.notEqual(examples[2].providers["chameleon-claude"].apiKey, examples[2].providers["chameleon-codex"].apiKey);
+	assert.notEqual(examples[2].providers["chameleon-claude"].apiKey, examples[2].providers["chameleon-gemini"].apiKey);
 });
 
 test("a user can add the documented private alias through real Pi without a discovered member", { timeout: 20_000 }, async () => {
@@ -88,11 +90,12 @@ test("users can copy scoped refresh commands and distinguish verified host behav
 	const commands = /```text\r?\n([\s\S]*?)\r?\n```/.exec(refresh);
 	assert.ok(commands, "provide copyable refresh invocations, not just optional-argument notation");
 	assert.deepEqual(commands[1].trim().split(/\r?\n/), [
-		"/chameleon-models-refresh", "/chameleon-models-refresh claude", "/chameleon-models-refresh codex",
+		"/chameleon-models-refresh", "/chameleon-models-refresh claude", "/chameleon-models-refresh codex", "/chameleon-models-refresh gemini",
 	]);
 	const requirements: [string, string, RegExp][] = [
 		["Claude list path", discovery, /baseUrl.*\/v1\/models/],
 		["Codex list path with gateway prefix", discovery, /gateway\/openai\/models/],
+		["Gemini list path with gateway prefix", discovery, /gateway\/gemini\/v1beta\/models/],
 		["heuristic families, not chat verification", discovery, /启发式.*不是协议兼容.*真实聊天验证/],
 		["unknown aliases remain explicit", discovery, /未知家族.*原生.*models.*显式添加/],
 		["model picker freshness threshold", refresh, /\/model.*超过一小时/],

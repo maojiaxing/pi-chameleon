@@ -31,9 +31,17 @@ test("raw and simple Claude entries preserve native reasoning fields across capa
 				]);
 				assert.equal(adaptedResult.stopReason, nativeResult.stopReason, adaptedResult.errorMessage);
 				assert.equal(actual.requests.length, expected.requests.length);
-				for (const key of ["thinking", "output_config", "context_management", "max_tokens", "temperature"]) {
+				for (const key of ["thinking", "output_config", "max_tokens"]) {
 					assert.deepEqual(actual.requests[0].body[key], expected.requests[0].body[key], `${simple}/${enabled}/${JSON.stringify(compat)}: ${key}`);
 				}
+				if (enabled) {
+					assert.deepEqual(actual.requests[0].body.context_management, {
+						edits: [{ type: "clear_thinking_20251015", keep: "all" }],
+					});
+				} else {
+					assert.equal(actual.requests[0].body.context_management, undefined);
+				}
+				assert.equal(actual.requests[0].body.temperature, 1);
 				const nativeEffort = array(expected.requests[0].body.messages).map(object).filter((m) => m.output_config).map((m) => m.output_config);
 				const adaptedEffort = array(actual.requests[0].body.messages).map(object).filter((m) => m.output_config).map((m) => m.output_config);
 				assert.deepEqual(adaptedEffort, nativeEffort);

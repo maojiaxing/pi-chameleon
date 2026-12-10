@@ -3,19 +3,21 @@ import { test } from "node:test";
 import { normalizeContext, type Api, type AssistantMessageEventStream, type Model, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
 import { claudeCodeStream, claudeCodeStreamSimple } from "../src/claude/stream.ts";
 import { codexStream, codexStreamSimple } from "../src/codex/stream.ts";
+import { geminiStream, geminiStreamSimple } from "../src/gemini/stream.ts";
 import {
-	API_KEY, SESSION_ID, BASE_URL, claudeModel, codexModel, context, capture,
-	claudeTextResponse, codexTextResponse, object, array,
+	API_KEY, SESSION_ID, BASE_URL, claudeModel, codexModel, geminiModel, context, capture,
+	claudeTextResponse, codexTextResponse, geminiTextResponse, object, array,
 } from "./fixtures.ts";
 
 type Stream = (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => AssistantMessageEventStream;
-const adapters: { name: string; model: Model<Api>; stream: Stream; response: () => Response }[] = [
-	{ name: "Claude", model: claudeModel(), stream: claudeCodeStreamSimple, response: claudeTextResponse },
-	{ name: "Codex", model: codexModel(), stream: codexStreamSimple, response: codexTextResponse },
+const adapters: { name: string; model: Model<Api>; stream: Stream; raw: Stream; response: () => Response }[] = [
+	{ name: "Claude", model: claudeModel(), stream: claudeCodeStreamSimple, raw: claudeCodeStream, response: claudeTextResponse },
+	{ name: "Codex", model: codexModel(), stream: codexStreamSimple, raw: codexStream, response: codexTextResponse },
+	{ name: "Gemini", model: geminiModel(), stream: geminiStreamSimple, raw: geminiStream, response: geminiTextResponse },
 ];
 const entries = adapters.flatMap((adapter) => [
 	{ ...adapter, mode: "simple" },
-	{ ...adapter, mode: "raw", stream: adapter.name === "Claude" ? claudeCodeStream : codexStream },
+	{ ...adapter, mode: "raw", stream: adapter.raw },
 ]);
 
 for (const adapter of entries) {
@@ -98,8 +100,16 @@ for (const adapter of entries) {
 					if (adapter.name === "Codex") {
 						assert.equal(payload.store, false);
 						assert.ok(!("max_output_tokens" in payload));
+					} else if (adapter.name === "Gemini") {
+						assert.equal(array(object(payload.systemInstruction).parts).length, 3);
 					} else {
-						assert.equal(array(payload.system).length, 2);
+						assert.equal(array(payload.system).length, 3);
+					}
+					if (adapter.name === "Gemini") {
+						const extra = { role: "user", parts: [{ text: replacement ? "replaced" : "mutated" }] };
+						if (replacement) return { ...payload, contents: [...array(payload.contents), extra] };
+						array(payload.contents).push(extra);
+						return;
 					}
 					if (replacement) return { ...payload, metadata: { hook: "replaced" }, max_output_tokens: 48 };
 					payload.metadata = { ...object(payload.metadata ?? {}), hook: "mutated" };
@@ -111,8 +121,13 @@ for (const adapter of entries) {
 			assert.equal(calls, 1);
 			assert.equal(responses, 1);
 			assert.ok(events > 0);
-			assert.equal(object(mock.requests[0].body.metadata).hook, replacement ? "replaced" : "mutated");
-			if (replacement) assert.equal(mock.requests[0].body.max_output_tokens, 48);
+			if (adapter.name === "Gemini") {
+				const last = object(array(mock.requests[0].body.contents).at(-1));
+				assert.equal(object(array(last.parts)[0]).text, replacement ? "replaced" : "mutated");
+			} else {
+				assert.equal(object(mock.requests[0].body.metadata).hook, replacement ? "replaced" : "mutated");
+				if (replacement) assert.equal(mock.requests[0].body.max_output_tokens, 48);
+			}
 		}
 	});
 

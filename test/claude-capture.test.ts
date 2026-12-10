@@ -38,18 +38,18 @@ test("real-capture layout keeps two system blocks and original Pi instructions i
 	assert.equal(result.stopReason, "stop", result.errorMessage);
 	const body = mock.requests[0].body;
 	const system = array(body.system).map(object);
-	assert.equal(system.length, 2);
-	assert.equal(system[0].text, CLAUDE_IDENTITY);
-	assert.ok(String(system[1].text).includes("# Runtime instructions"));
-	assert.ok(!String(system[1].text).includes(runtime));
-	assert.ok(!JSON.stringify(system).includes("x-anthropic-billing-header"));
+	assert.equal(system.length, 3);
+	assert.match(String(system[0].text), /^x-anthropic-billing-header: cc_version=2\.1\.284\.[0-9a-f]{3}; cc_entrypoint=cli;$/);
+	assert.equal(system[1].text, CLAUDE_IDENTITY);
+	assert.ok(String(system[2].text).includes("# Tone and style"));
+	assert.ok(!String(system[2].text).includes(runtime));
 	assert.ok(!JSON.stringify(system).includes("<total_tokens>"));
 	const messages = array(body.messages).map(object);
-	assert.deepEqual(messages.map((message) => message.role), ["system", "user"]);
-	assert.equal(object(array(messages[0].content)[0]).text, runtime);
-	assert.equal(object(array(messages[1].content)[0]).text, "5+5");
+	assert.deepEqual(messages.map((message) => message.role), ["user", "assistant", "user"]);
+	assert.equal(object(array(messages[0].content)[0]).text, `[System Instructions]\n${runtime}`);
+	assert.equal(object(array(messages[1].content)[0]).text, "Understood. I will follow these instructions.");
+	assert.equal(object(array(messages[2].content)[0]).text, "5+5");
 	assert.ok(messages.every((message) => message.output_config === undefined));
-	assert.ok(!JSON.stringify(messages).includes("[System Instructions]"));
 	const tools = array(body.tools).map(object);
 	assert.deepEqual(tools.map((tool) => tool.name), ["Read"]);
 	assert.equal(tools[0].strict, undefined);
@@ -57,13 +57,14 @@ test("real-capture layout keeps two system blocks and original Pi instructions i
 	assert.equal(tools[0].defer_loading, undefined);
 	assert.deepEqual(object(tools[0].input_schema).required, ["path"]);
 	assert.deepEqual(object(object(tools[0].input_schema).properties).offset, { type: "number" });
-	assert.deepEqual(cacheLocations(body), ["system:0", "system:1", "tools:0", "message:1:0"]);
+	assert.deepEqual(cacheLocations(body), ["system:2", "tools:0", "message:0:0", "message:2:0"]);
 	assert.deepEqual(body.output_config, { effort: "low" });
 	assert.equal(body.max_tokens, 128_000);
 });
 
 test("message-system migration is idempotent and keeps later system turns and source text", async () => {
 	const source = {
+		model: "claude-opus-5-5",
 		system: [{ type: "text", text: runtime, cache_control: CACHE }],
 		messages: [
 			{ role: "user", content: [{ type: "text", text: "first", cache_control: CACHE }] },
@@ -81,10 +82,10 @@ test("message-system migration is idempotent and keeps later system turns and so
 	assert.deepEqual(twice, once);
 	assert.deepEqual(source, before);
 	const messages = array(once.messages).map(object);
-	assert.deepEqual(messages.map((message) => message.role), ["system", "user", "assistant", "system", "user"]);
-	assert.equal(object(array(messages[0].content)[0]).text, runtime);
-	assert.equal(object(array(messages[3].content)[0]).text, "real later update");
-	assert.deepEqual(cacheLocations(once), ["system:0", "system:1", "message:4:0"]);
+	assert.deepEqual(messages.map((message) => message.role), ["user", "assistant", "user", "assistant", "system", "user"]);
+	assert.equal(object(array(messages[0].content)[0]).text, `[System Instructions]\n${runtime}`);
+	assert.equal(object(array(messages[4].content)[0]).text, "real later update");
+	assert.deepEqual(cacheLocations(once), ["system:2", "message:0:0", "message:5:0"]);
 });
 
 test("native later tool additions and removals use the current top-level tool set without deferred placeholders", async () => {
@@ -141,7 +142,7 @@ test("capture cache placement preserves schema/input data and runs after caller 
 	const body = object(prepared.finish(hook(prepared.value)));
 	const slots = cacheLocations(body);
 	assert.equal(slots.length, 4);
-	assert.deepEqual(slots.slice(0, 3), ["system:0", "system:1", "tools:1"]);
+	assert.deepEqual(slots.slice(0, 3), ["system:2", "tools:1", "message:0:0"]);
 	const messages = array(body.messages).map(object);
 	assert.equal(object(array(messages[messages.length - 1].content)[0]).text, "hook-5");
 	assert.deepEqual(object(object(object(array(body.tools)[0]).input_schema).$defs).opaque, opaque);
@@ -166,16 +167,16 @@ test("three continuous turns carry actual prior replies once with stable identit
 		assert.equal(result.stopReason, "stop", result.errorMessage);
 		const body = mock.requests[i].body;
 		const messages = array(body.messages).map(object);
-		assert.deepEqual(messages.map((message) => message.role), ["system", ...questions.slice(0, i).flatMap(() => ["user", "assistant"]), "user"]);
-		assert.equal(object(array(messages[0].content)[0]).text, runtime);
-		const userTexts = messages.filter((message) => message.role === "user").map((message) =>
+		assert.deepEqual(messages.map((message) => message.role), ["user", "assistant", ...questions.slice(0, i).flatMap(() => ["user", "assistant"]), "user"]);
+		assert.equal(object(array(messages[0].content)[0]).text, `[System Instructions]\n${runtime}`);
+		const userTexts = messages.slice(2).filter((message) => message.role === "user").map((message) =>
 			typeof message.content === "string" ? message.content : String(object(array(message.content)[0]).text),
 		);
 		assert.deepEqual(userTexts, questions.slice(0, i + 1));
-		const assistants = messages.filter((message) => message.role === "assistant");
+		const assistants = messages.slice(2).filter((message) => message.role === "assistant");
 		assert.equal(assistants.length, i);
 		assert.ok(assistants.every((message) => object(array(message.content)[0]).text === "ok"));
-		assert.deepEqual(cacheLocations(body), ["system:0", "system:1", "tools:0", `message:${messages.length - 1}:0`]);
+		assert.deepEqual(cacheLocations(body), ["system:2", "tools:0", "message:0:0", `message:${messages.length - 1}:0`]);
 		assert.equal(mock.requests[i].headers.get("x-claude-code-session-id"), SESSION_ID);
 		assert.equal(JSON.parse(String(object(body.metadata).user_id)).session_id, SESSION_ID);
 		assert.deepEqual(body.system, mock.requests[0].body.system);
@@ -226,16 +227,16 @@ test("production read-tool roundtrip retains exact file output, cache placement 
 	assert.equal(result.stopReason, "stop", result.errorMessage);
 	const body = next.requests[0].body;
 	const messages = array(body.messages).map(object);
-	assert.deepEqual(messages.map((message) => message.role), ["system", "user", "assistant", "user"]);
-	const wireCall = object(array(messages[2].content)[0]);
-	const wireResult = object(array(messages[3].content)[0]);
+	assert.deepEqual(messages.map((message) => message.role), ["user", "assistant", "user", "assistant", "user"]);
+	const wireCall = object(array(messages[3].content)[0]);
+	const wireResult = object(array(messages[4].content)[0]);
 	assert.equal(wireCall.id, call.id);
 	assert.equal(wireCall.name, "Read");
 	assert.equal(wireResult.tool_use_id, call.id);
 	const returnedText = typeof wireResult.content === "string" ? wireResult.content
 		: array(wireResult.content).map((part) => object(part).text).join("\n");
 	assert.equal(returnedText, fileText);
-	assert.deepEqual(cacheLocations(body), ["system:0", "system:1", "tools:0", "message:3:0"]);
+	assert.deepEqual(cacheLocations(body), ["system:2", "tools:0", "message:0:0", "message:4:0"]);
 	assert.equal(body.max_tokens, 4096);
 	assert.deepEqual(body.output_config, { effort: "low" });
 	assert.deepEqual(body.system, first.requests[0].body.system);
@@ -273,11 +274,11 @@ test("serialized instruction-only messages cannot shift the effective cache mark
 	}, claudeModel(), false);
 	const body = object(prepared.finish(prepared.value));
 	const messages = array(body.messages).map(object);
-	assert.deepEqual(messages.map((message) => message.role), ["system", "user", "assistant", "user", "system"]);
-	assert.equal(object(array(messages[3].content)[0]).tool_use_id, "toolu_fixture");
-	assert.equal(object(array(messages[4].content)[0]).text, "Keep later project rules.");
-	assert.deepEqual(messages[4].output_config, { effort: "high" });
-	assert.deepEqual(cacheLocations(body), ["system:0", "system:1", "message:3:0"]);
+	assert.deepEqual(messages.map((message) => message.role), ["user", "assistant", "user", "assistant", "user", "system"]);
+	assert.equal(object(array(messages[4].content)[0]).tool_use_id, "toolu_fixture");
+	assert.equal(object(array(messages[5].content)[0]).text, "Keep later project rules.");
+	assert.deepEqual(messages[5].output_config, { effort: "high" });
+	assert.deepEqual(cacheLocations(body), ["system:2", "message:0:0", "message:4:0"]);
 	const repeated = adapter.prepare(body, claudeModel(), false);
 	assert.deepEqual(repeated.finish(repeated.value), body);
 });

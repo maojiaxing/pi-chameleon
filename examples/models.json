@@ -7,6 +7,10 @@
     "chameleon-codex": {
       "baseUrl": "https://relay.example.com/v1",
       "apiKey": "replace-with-your-relay-api-key"
+    },
+    "chameleon-gemini": {
+      "baseUrl": "https://relay.example.com/v1beta",
+      "apiKey": "replace-with-your-relay-api-key"
     }
   }
 }

@@ -46,7 +46,7 @@ for (const raw of [false, true]) test(`${raw ? "raw" : "simple"} hook runs once;
 		assert.equal(transientInconsistent, true);
 		const status = await h.status();
 		assert.equal(status.latest.toolCount, 1);
-		assert.equal(status.latest.blockCount, 4);
+		assert.equal(status.latest.blockCount, 5);
 		assert.equal(status.latest.identityConsistent, true);
 		assert.equal(status.latest.cache, "short");
 		assert.ok(!JSON.stringify(status).includes("sentinel"));

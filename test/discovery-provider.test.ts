@@ -676,7 +676,7 @@ test("two providers keep independent 15-second budgets: a slow one cannot drag o
 		return Response.json({ data: [{ id: "claude-fast-dual" }], has_more: false });
 	};
 	const directory = await mkdtemp(join(tmpdir(), "pi-chameleon-discovery-dual-"));
-	const states: Record<RelayFamily, string[]> = { claude: [], codex: [] };
+	const states: Record<RelayFamily, string[]> = { claude: [], codex: [], gemini: [] };
 	const providers = (["claude", "codex"] as RelayFamily[]).map((family) => createDiscoveryProvider(family, {
 		fetch, clock: time.value,
 		repository: createSnapshotRepository({ directory: join(directory, `cache-${family}`) }),
