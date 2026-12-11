@@ -348,6 +348,7 @@ pi -e . --list-models chameleon
 
 | 模块 | 职责 |
 | --- | --- |
+| `extensions/chameleon.ts` | 独立的 Pi 扩展入口，将插件注册委托给 `src/index.ts`。 |
 | `src/request-lifecycle.ts` | 唯一执行用户 `onPayload`，成对调用 adapter 的 `prepare` / `finish`，并按需还原响应流。 |
 | `src/claude/stream.ts`、`src/claude/payload.ts` | Claude 请求内 adapter、缓存/身份/Beta 处理及工具名称还原。 |
 | `src/codex/stream.ts`、`src/codex/payload.ts` | Responses 适配和原生流委托，不承接 Claude 规则。 |

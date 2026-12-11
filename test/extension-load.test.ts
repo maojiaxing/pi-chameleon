@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -10,6 +10,13 @@ import { promisify } from "node:util";
 const exec = promisify(execFile);
 const project = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const hostDist = dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
+
+test("package.json exposes the standalone extensions/chameleon.ts entry point", async () => {
+	const pkg = JSON.parse(await readFile(join(project, "package.json"), "utf8"));
+	assert.deepEqual(pkg.pi?.extensions, ["./extensions/chameleon.ts"]);
+	assert.equal(pkg.main, "./src/index.ts");
+	assert.ok(Array.isArray(pkg.files) && pkg.files.includes("extensions") && pkg.files.includes("src"));
+});
 
 // Native Node imports are not enough: pi's real jiti loader aliases pi-ai's root
 // to a file. /api/* subpaths used to resolve below that file and fail to load.
@@ -44,18 +51,20 @@ test("real pi 1.5.0 loader registers native CLI adapters from models.json with n
 			PI_OFFLINE: "",
 			NO_COLOR: "1",
 		});
-		const { stdout, stderr } = await exec(process.execPath, [
-			join(hostDist, "cli.js"),
-			"--no-extensions", "--no-mcp", "--no-skills", "--no-session",
-			"-e", project, "--list-models",
-		], { cwd: workspace, env, timeout: 45_000 });
-		assert.match(stdout, /chameleon-claude\s+relay-custom-claude/);
-		assert.match(stdout, /chameleon-codex\s+relay-custom-codex/);
-		assert.match(stdout, /chameleon-gemini\s+relay-custom-gemini/);
-		assert.doesNotMatch(stdout, /chameleon-claude\s+claude-(?:opus|sonnet)-/);
-		assert.doesNotMatch(stdout, /chameleon-codex\s+gpt-5\./);
-		assert.doesNotMatch(stdout, /chameleon-gemini\s+gemini-2\.5-/);
-		assert.doesNotMatch(stderr, /Failed to load|Cannot find module|Error:/);
+		for (const extensionTarget of [project, join(project, "extensions", "chameleon.ts")]) {
+			const { stdout, stderr } = await exec(process.execPath, [
+				join(hostDist, "cli.js"),
+				"--no-extensions", "--no-mcp", "--no-skills", "--no-session",
+				"-e", extensionTarget, "--list-models",
+			], { cwd: workspace, env, timeout: 45_000 });
+			assert.match(stdout, /chameleon-claude\s+relay-custom-claude/);
+			assert.match(stdout, /chameleon-codex\s+relay-custom-codex/);
+			assert.match(stdout, /chameleon-gemini\s+relay-custom-gemini/);
+			assert.doesNotMatch(stdout, /chameleon-claude\s+claude-(?:opus|sonnet)-/);
+			assert.doesNotMatch(stdout, /chameleon-codex\s+gpt-5\./);
+			assert.doesNotMatch(stdout, /chameleon-gemini\s+gemini-2\.5-/);
+			assert.doesNotMatch(stderr, /Failed to load|Cannot find module|Error:/);
+		}
 	} finally {
 		await rm(temp, { recursive: true, force: true });
 	}

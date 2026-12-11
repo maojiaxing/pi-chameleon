@@ -3,13 +3,21 @@
   "version": "0.2.0",
   "description": "Pi extension: Claude Code, Codex CLI, and Antigravity/Gemini request compatibility with native Pi configuration",
   "type": "module",
+  "main": "./src/index.ts",
   "private": true,
   "keywords": [
     "pi-package"
   ],
+  "files": [
+    "extensions",
+    "src",
+    "examples",
+    "README.md",
+    "GLOSSARY.md"
+  ],
   "pi": {
     "extensions": [
-      "./src/index.ts"
+      "./extensions/chameleon.ts"
     ]
   },
   "scripts": {
