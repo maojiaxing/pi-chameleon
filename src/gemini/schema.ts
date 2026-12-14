@@ -112,6 +112,11 @@ function mergeRefSiblings(target: Record<string, unknown>, siblings: Record<stri
 	return merged;
 }
 
+function isNullOnlySchema(value: unknown): boolean {
+	if (!isRecord(value) || value.type !== "null") return false;
+	return Object.keys(value).every((key) => key === "type" || key === "title" || key === "description");
+}
+
 function lowerSchema(
 	value: unknown,
 	root: unknown,
@@ -136,7 +141,7 @@ function lowerSchema(
 		}
 	}
 
-	const schema: Record<string, unknown> = {};
+	let schema: Record<string, unknown> = {};
 	if (typeof source.type === "string") {
 		const normalized = jsonSchemaType(source.type);
 		if (normalized) schema.type = normalized;
@@ -197,9 +202,23 @@ function lowerSchema(
 				? source.oneOf
 				: undefined;
 	if (branches && branches.length > 0) {
-		schema.anyOf = branches.map((branch) => lowerSchema(branch, root, resolving, depth + 1, budget));
+		const loweredBranches = branches.map((branch) => lowerSchema(branch, root, resolving, depth + 1, budget));
+		const nonNullBranches = loweredBranches.filter((branch) => !isNullOnlySchema(branch));
+		const hasNullBranch = nonNullBranches.length < loweredBranches.length;
+		if (hasNullBranch && nonNullBranches.length === 1) {
+			schema = mergeRefSiblings(nonNullBranches[0]!, schema);
+			schema.nullable = true;
+		} else if (hasNullBranch && nonNullBranches.length === 0) {
+			if (schema.type === undefined) schema.type = "null";
+		} else {
+			schema.anyOf = nonNullBranches;
+			if (hasNullBranch) schema.nullable = true;
+		}
 	}
 
+	// Google Generative AI v1beta `FunctionDeclaration.parameters` (google.ai.generativelanguage.v1beta.Schema)
+	// rejects `additionalProperties` with HTTP 400 (`Unknown name "additionalProperties"`).
+	// Drop boolean `additionalProperties` and preserve schema-valued maps in `description`.
 	const patterns = isRecord(source.patternProperties) ? source.patternProperties : undefined;
 	const patternEntries = patterns ? Object.entries(patterns) : [];
 	const wildcard = patternEntries.length === 1 && (patternEntries[0]![0] === ".*" || patternEntries[0]![0] === "^.*$")
@@ -210,13 +229,12 @@ function lowerSchema(
 		: patternEntries.length === 0
 			? source.additionalProperties
 			: undefined;
-	if (additional !== undefined) {
-		if (typeof additional === "boolean") {
-			if (additional !== false || patternEntries.length === 0) {
-				schema.additionalProperties = additional;
-			}
-		} else {
-			schema.additionalProperties = lowerSchema(additional, root, resolving, depth + 1, budget);
+	if (additional !== undefined && typeof additional !== "boolean") {
+		const loweredAdditional = lowerSchema(additional, root, resolving, depth + 1, budget);
+		if (!budget.exhausted && Object.keys(loweredAdditional).length > 0) {
+			const prefix = typeof schema.description === "string" ? schema.description : "";
+			schema.description = `${prefix}\nAdditional property values: ${JSON.stringify(loweredAdditional)}`.trim();
+			budget.charge(schema.description);
 		}
 	}
 
@@ -285,9 +303,7 @@ function lowerClaudeUnions(value: unknown, budget: SchemaBudget): boolean {
 			if (!lowerClaudeUnions(child, budget)) return false;
 		}
 	}
-	for (const key of ["items", "additionalProperties"] as const) {
-		if (value[key] !== undefined && !lowerClaudeUnions(value[key], budget)) return false;
-	}
+	if (value.items !== undefined && !lowerClaudeUnions(value.items, budget)) return false;
 	return true;
 }
 

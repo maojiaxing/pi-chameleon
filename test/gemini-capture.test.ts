@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Type } from "typebox";
 import { normalizeContext } from "@earendil-works/pi-ai";
+import { createCodingTools } from "@earendil-works/pi-coding-agent";
 import { geminiStream, geminiStreamSimple } from "../src/gemini/stream.ts";
 import { geminiPayloadAdapter } from "../src/gemini/payload.ts";
 import { ANTIGRAVITY_GOOG_API_CLIENT, ANTIGRAVITY_USER_AGENT } from "../src/gemini/identity.ts";
@@ -278,7 +279,9 @@ test("Gemini schema lowering matches Aether fabric_exec_schema, googleSearch, sa
 		const s = object(object(array(tools[1].functionDeclarations)[0]).parameters);
 		const props = object(s.properties);
 		assert.deepEqual(s.required, ["code"]);
-		assert.deepEqual(object(props.payloads).additionalProperties, { type: "string" });
+		assert.equal(object(props.payloads).additionalProperties, undefined, "Gemini v1beta Schema rejects additionalProperties");
+		assert.equal(object(props.payloads).type, "object");
+		assert.match(String(object(props.payloads).description), /Additional property values: \{"type":"string"\}/);
 		assert.equal(object(props.tokenBudget).minimum, 1);
 		if (modelId.startsWith("claude-")) {
 			assert.deepEqual(props.resultFormat, { type: "string", enum: ["auto", "json", "text", "yaml"] });
@@ -305,6 +308,66 @@ test("Gemini schema lowering matches Aether fabric_exec_schema, googleSearch, sa
 		assert.match(traceId ?? "", /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
 	}
 	assert.equal(new Set(traceIds).size, 2);
+});
+
+test("Gemini tool schema lowering strips additionalProperties and folds nullable anyOf across Pi strict coding tools", async () => {
+	const hasKey = (value: unknown, target: string): boolean => {
+		if (Array.isArray(value)) return value.some((item) => hasKey(item, target));
+		if (typeof value !== "object" || value === null) return false;
+		if (Object.prototype.hasOwnProperty.call(value, target)) return true;
+		return Object.values(value).some((child) => hasKey(child, target));
+	};
+
+	const codingTools = createCodingTools("/tmp").map((t) => ({
+		name: t.name,
+		description: t.description,
+		parameters: t.parameters,
+		constrainedSampling: t.constrainedSampling,
+	}));
+	const extraTool = {
+		name: "kv_patch",
+		description: "Patch key/value metadata",
+		parameters: {
+			type: "object",
+			additionalProperties: true,
+			properties: {
+				meta: {
+					type: "object",
+					description: "Arbitrary tags",
+					additionalProperties: { type: "string" },
+				},
+			},
+		},
+	};
+	const mock = capture(geminiTextResponse);
+	const res = await geminiStreamSimple(geminiModel("gemini-3-flash-preview"), normalizeContext({
+		systemPrompt: runtime,
+		tools: [...codingTools, extraTool as never],
+		messages: [{ role: "user", content: "Inspect workspace", timestamp: 1 }],
+	}), { apiKey: API_KEY, fetch: mock.fetch }).result();
+	assert.equal(res.stopReason, "stop", res.errorMessage);
+
+	const tools = mock.requests[0].body.tools;
+	assert.equal(hasKey(tools, "additionalProperties"), false, "no additionalProperties key may remain anywhere in tools");
+	assert.equal(hasKey(tools, "parametersJsonSchema"), false, "parametersJsonSchema lowers to parameters");
+
+	const declarations = array(object(array(tools)[0]).functionDeclarations).map(object);
+	const readDecl = declarations.find((d) => d.name === "read")!;
+	const readProps = object(object(readDecl.parameters).properties);
+	assert.equal(object(readProps.offset).type, "number");
+	assert.equal(object(readProps.offset).nullable, true);
+	assert.equal(object(readProps.offset).anyOf, undefined);
+
+	const editDecl = declarations.find((d) => d.name === "edit")!;
+	const editItem = object(object(object(object(editDecl.parameters).properties).edits).items);
+	assert.equal(editItem.type, "object");
+	assert.equal(editItem.additionalProperties, undefined);
+
+	const kvDecl = declarations.find((d) => d.name === "kv_patch")!;
+	const metaSchema = object(object(object(kvDecl.parameters).properties).meta);
+	assert.equal(metaSchema.type, "object");
+	assert.equal(metaSchema.additionalProperties, undefined);
+	assert.match(String(metaSchema.description), /Arbitrary tags\nAdditional property values: \{"type":"string"\}/);
 });
 
 test("Gemini discovery parses Google native models[], nextPageToken pagination, filters non-chat, and enriches reference metadata", async () => {
