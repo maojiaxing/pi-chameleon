@@ -146,7 +146,7 @@ test("the real InlineExtension loader starts background discovery through public
 		assert.equal(session.model?.id, "explicit-session");
 		assert.equal(requests.length, 2);
 		assert.equal(requests[0].headers.get("authorization") ?? requests[1].headers.get("authorization"), "Bearer synthetic-session-key");
-		assert.ok(notifications.some((n) => n.includes("加载")));
+		assert.ok(notifications.every((n) => !/正在后台加载|使用已核验的成功快照|候选目录已更新|未发现候选模型/.test(n)));
 	});
 });
 
@@ -228,6 +228,7 @@ test("public session.reload cancels the old epoch, restores cache before startup
 		assert.equal(h.session.model?.id, "gpt-reload-new", "a removed selected ID remains the user's selection");
 		assert.deepEqual(h.pi.getSettings(), defaults);
 		assert.ok(h.notifications.some((n) => n.includes("保留当前会话选择")));
+		assert.ok(h.notifications.every((n) => !/正在后台加载|使用已核验的成功快照|候选目录已更新|未发现候选模型/.test(n)));
 	});
 });
 
@@ -249,7 +250,7 @@ test("a first start without cache, explicit model, or a discovered default does 
 			const placeholder = h.session.model!;
 			assert.ok(placeholder.id === "unknown" && placeholder.provider === "unknown",
 				`SDK initial selection must stay on the unknown placeholder without cache, explicit model, or ambient credentials: ${placeholder.provider}/${placeholder.id}`);
-			assert.ok(h.notifications.some((n) => n.includes("正在后台加载")), "loading guidance must be visible");
+			assert.ok(h.notifications.every((n) => !/正在后台加载|使用已核验的成功快照|候选目录已更新|未发现候选模型/.test(n)));
 			assert.equal(h.registry.find("chameleon-codex", "gpt-first-start"), undefined, "nothing is public before discovery completes");
 			const settings = h.pi.getSettings();
 			responses.codex.resolve(Response.json({ data: [{ id: "gpt-first-start" }] }));

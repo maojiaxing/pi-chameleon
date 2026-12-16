@@ -101,11 +101,12 @@ export function createChameleonExtension(deps: ChameleonExtensionDependencies = 
 			states.set(state.provider, state);
 			if (!ctx) return;
 			if (state.status !== "loading") scheduleBridge();
-			if (state.status === "unconfigured" && !explicit) return;
+			const failure = ["failed", "unsaved", "suspended", "suspension-unsaved"].includes(state.status);
+			if (!explicit && !failure) return;
 			const checked = state.checkedAt && Number.isFinite(state.checkedAt)
-				? ` 最近成功时间：${new Date(state.checkedAt).toISOString()}。` : "";
+				? ` 最近成功时间：${new Date(state.checkedAt).toLocaleString(undefined, { timeZoneName: "short" })}。` : "";
 			try { ctx.ui.notify(`${providerLabel(state.provider)}：${messages[state.status]}${checked}`,
-				["failed", "unsaved", "suspended", "suspension-unsaved", "unconfigured"].includes(state.status) ? "warning" : "info"); } catch { /* A retired Pi context must never escape into an asynchronous callback. */ }
+				failure || state.status === "unconfigured" ? "warning" : "info"); } catch { /* A retired Pi context must never escape into an asynchronous callback. */ }
 		}
 		function makeProviders() {
 			return families.map((family) => createDiscoveryProvider(family, {
@@ -155,7 +156,7 @@ export function createChameleonExtension(deps: ChameleonExtensionDependencies = 
 						await bound.modelRegistry.refresh({ providers: [id], allowNetwork: process.env.PI_OFFLINE === undefined, force: true, signal: lifetime.signal });
 						if (ctx === bound && epoch === expected) {
 							if (process.env.PI_OFFLINE !== undefined) bound.ui.notify(`${familyLabels[family]}：离线模式仅恢复缓存，未发起网络请求。`, "info");
-							else notify(states.get(id) ?? { provider: id, status: "failed" });
+							else notify(states.get(id) ?? { provider: id, status: "failed" }, true);
 						}
 					} catch { if (ctx === bound && epoch === expected) notify({ provider: id, status: "failed" }); }
 				}));
